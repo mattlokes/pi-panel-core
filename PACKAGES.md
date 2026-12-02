@@ -52,6 +52,7 @@ the runtime packages above plus the ones Lite provided and minbase does not:
 polkitd libpam-systemd dbus  # in Lite; explicit on minbase
 xkb-data curl ca-certificates
 fonts-dejavu-core            # GTK's and the compositor's fallback font
+iproute2                     # the welcome screen's addresses (ip -j addr)
 cloud-guest-utils            # growpart, for first boot
 ```
 
