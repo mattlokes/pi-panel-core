@@ -1,0 +1,38 @@
+[package]
+name = "pipanel-effects"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT AND BSD-3-Clause"
+description = "Animated overlay effects (snow, frost, lights, snow bank) for pi-panel-compositor"
+publish = false
+
+# The compositor links the static library; effects-preview and the tests use
+# the rlib.  Nothing here knows about wlroots.
+[lib]
+name = "pipanel_effects"
+crate-type = ["staticlib", "rlib"]
+
+[[bin]]
+name = "effects-preview"
+path = "src/bin/effects-preview.rs"
+
+# Versions are the ones Debian trixie packages (librust-*-dev): the build
+# reads them from /usr/share/cargo/registry, see .cargo/config.toml.
+[dependencies]
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd", "png-format"] }
+resvg = { version = "0.45", default-features = false }
+serde_json = "1"
+
+[profile.release]
+# Small and fast enough; thin LTO and few codegen units keep the Pi 4 CI
+# runner (1.8 GiB) out of trouble.
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+panic = "abort"
+debug = false
+
+[profile.dev]
+opt-level = 1
+panic = "abort"

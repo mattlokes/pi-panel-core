@@ -63,3 +63,8 @@ builddir/
 # wayland-scanner generated protocol headers
 *-protocol.h
 *-protocol.c
+
+# The effects engine's cargo output.  Cargo.lock stays out: the versions are
+# whatever Debian's crate packages are, resolved at build time.
+effects/target/
+effects/Cargo.lock

@@ -1,0 +1,11 @@
+# Build offline from the crates Debian packages (apt install librust-tiny-skia-dev
+# librust-resvg-dev librust-serde-json-dev), as the image build does for every
+# other build dependency.  Nothing is fetched from crates.io.
+[source.crates-io]
+replace-with = "debian"
+
+[source.debian]
+directory = "/usr/share/cargo/registry"
+
+[net]
+offline = true

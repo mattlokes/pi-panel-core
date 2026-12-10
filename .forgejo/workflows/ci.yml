@@ -54,6 +54,10 @@ jobs:
           meson setup build
           ninja -C build -j2
 
+      - name: effects engine tests (Rust)
+        working-directory: ws/pi-panel-core/pi-panel-core-compositor/effects
+        run: cargo test --offline -j2
+
       - name: compositor flags as built
         working-directory: ws/pi-panel-core/pi-panel-core-compositor
         run: |

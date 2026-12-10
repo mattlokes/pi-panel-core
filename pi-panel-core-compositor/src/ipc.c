@@ -263,6 +263,7 @@ static cJSON *status_json(struct server *server) {
     cJSON_AddBoolToObject(s, "output_power", server->output_power);
     cJSON_AddItemToObject(s, "output", output_json(server));
     cJSON_AddItemToObject(s, "clock", clock_json(server));
+    cJSON_AddItemToObject(s, "effects", effects_json(&server->effects));
     return s;
 }
 
@@ -580,6 +581,19 @@ static void m_set_clock(struct ipc_client *client, cJSON *params) {
     reply(client, out, false);
 }
 
+static void m_set_effects(struct ipc_client *client, cJSON *params) {
+    struct server *server = client->server;
+    const char *bad = NULL;
+    if (!effects_configure(&server->effects, params, &bad)) {
+        invalid_parameter(client, bad);
+        return;
+    }
+    ipc_event(server, "effects_changed");
+    cJSON *out = cJSON_CreateObject();
+    cJSON_AddItemToObject(out, "effects", effects_json(&server->effects));
+    reply(client, out, false);
+}
+
 static void m_quit(struct ipc_client *client, cJSON *params) {
     (void)params;
     reply(client, NULL, false);
@@ -657,6 +671,7 @@ static const struct method methods[] = {
     { IFACE ".Switch",                          m_switch },
     { IFACE ".SetOutputPower",                  m_set_output_power },
     { IFACE ".SetClock",                        m_set_clock },
+    { IFACE ".SetEffects",                      m_set_effects },
     { IFACE ".Quit",                            m_quit },
     { IFACE ".Subscribe",                       m_subscribe },
     { SERVICE_IFACE ".GetInfo",                 m_get_info },

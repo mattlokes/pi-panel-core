@@ -1,0 +1,459 @@
+//! Overlay effects for pi-panel-compositor: snow, screen frost, Christmas
+//! lights and a snow bank, after DeckScapes (see LICENSE.DeckScapes).
+//!
+//! This crate is the model.  It simulates the effects and draws their
+//! pictures, but knows nothing of wlroots.  After each tick it offers
+//!
+//! - a table of images and a list of nodes placing them, bottom to top, for
+//!   the few large, mostly still things (frost, the bank, the lights), which
+//!   the compositor mirrors into scene buffers; and
+//! - the canvas (canvas.rs), an output-sized buffer the compositor owns, for
+//!   the many small moving things (snow), drawn on top, with the rectangles
+//!   that changed.
+//!
+//! The compositor's side is src/effects.c; the C interface is at the bottom
+//! of this file and in include/ppfx.h.
+
+pub mod canvas;
+pub mod config;
+pub mod image;
+pub mod rng;
+pub mod snow;
+
+use std::ffi::{c_char, CStr, CString};
+
+use canvas::{Canvas, Rect};
+use config::Config;
+use image::{Image, Node};
+use snow::Snow;
+
+/// Snow wants every frame it can get; nothing else does yet.
+const FRAME_ASAP: f64 = 0.0;
+
+pub struct Engine {
+    width: u32,
+    height: u32,
+    /// Hz; the display's, or 60 when it reports none.
+    refresh: f64,
+    software: bool,
+    seed: u64,
+    config: Config,
+    snow: Option<Snow>,
+    /// Monotonic ns of the first tick: effect clocks count from there, so
+    /// they stay small enough for f32 maths.
+    epoch: Option<u64>,
+    nodes: Vec<Node>,
+    damage: Vec<Rect>,
+}
+
+impl Engine {
+    pub fn new(width: u32, height: u32, refresh_mhz: u32, software: bool, seed: u64) -> Engine {
+        let refresh = if refresh_mhz > 0 { refresh_mhz as f64 / 1000.0 } else { 60.0 };
+        Engine {
+            width: width.max(1),
+            height: height.max(1),
+            refresh,
+            software,
+            seed,
+            config: Config::default(),
+            snow: None,
+            epoch: None,
+            nodes: Vec::new(),
+            damage: Vec::new(),
+        }
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
+    pub fn any_enabled(&self) -> bool {
+        self.config.any_enabled()
+    }
+
+    fn max_flakes(&self) -> usize {
+        match self.config.max_flakes {
+            0 if self.software => snow::AUTO_MAX_FLAKES_SOFTWARE,
+            0 => snow::AUTO_MAX_FLAKES,
+            n => n as usize,
+        }
+    }
+
+    /// Updates per second.
+    pub fn fps(&self) -> f64 {
+        let auto = if self.software { self.refresh / 2.0 } else { self.refresh };
+        match self.config.max_fps {
+            0 => auto,
+            n => (n as f64).min(self.refresh),
+        }
+        .max(1.0)
+    }
+
+    fn next_seed(&mut self) -> u64 {
+        self.seed = self.seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        self.seed
+    }
+
+    /// Apply a SetEffects call (JSON parameters).  Err names the bad one;
+    /// nothing changes then.
+    pub fn configure(&mut self, params: &serde_json::Value) -> Result<(), String> {
+        let next = self.config.merged(params)?;
+        self.config = next;
+
+        let max_flakes = self.max_flakes();
+        let snow_cfg = self.config.snow.clone();
+        if !snow_cfg.enabled {
+            self.snow = None;
+        } else if let Some(s) = self.snow.as_mut() {
+            s.set_intensity(snow_cfg.intensity);
+            s.set_max_flakes(max_flakes);
+        } else {
+            let seed = self.next_seed();
+            self.snow =
+                Some(Snow::new(self.width, self.height, snow_cfg.intensity, max_flakes, seed));
+        }
+        self.nodes.clear();
+        Ok(())
+    }
+
+    /// Paused (display off, or a slot that hides effects): forget the last
+    /// frame time so that the first tick after does not leap.
+    pub fn pause(&mut self) {
+        if let Some(s) = self.snow.as_mut() {
+            s.pause();
+        }
+    }
+
+    /// Advance every effect to `now` (monotonic ns, ideally when the frame
+    /// will be shown) and rebuild the node list.  Returns when the next tick
+    /// is due, or None when nothing animates.
+    pub fn tick(&mut self, now_ns: u64) -> Option<u64> {
+        let epoch = *self.epoch.get_or_insert(now_ns);
+        let time = now_ns.saturating_sub(epoch) as f64 / 1e6;
+        let mut wait: Option<f64> = None;
+        let mut want = |ms: f64| wait = Some(wait.map_or(ms, |w: f64| w.min(ms)));
+
+        if let Some(s) = self.snow.as_mut() {
+            s.step(time, None);
+            want(FRAME_ASAP);
+        }
+
+        self.rebuild_nodes();
+        let period = 1000.0 / self.fps();
+        wait.map(|ms| now_ns + (ms.max(period) * 1e6) as u64)
+    }
+
+    fn rebuild_nodes(&mut self) {
+        self.nodes.clear();
+        // Bottom to top: frost, bank, lights; the canvas (snow) goes above.
+    }
+
+    /// Every image, in index order (the order the effects stack in).
+    pub fn images(&self) -> impl Iterator<Item = &Image> {
+        std::iter::empty()
+    }
+
+    /// Does anything draw on the canvas?
+    pub fn canvas_enabled(&self) -> bool {
+        self.snow.is_some()
+    }
+
+    pub fn canvas_size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    /// Draw this tick's canvas.  `pixels` is the engine's width x height
+    /// with `stride` bytes per row, holding what the last call drew, or all
+    /// zero when `fresh`.  Returns the rectangles that changed.
+    pub fn draw_canvas(&mut self, pixels: &mut [u8], stride: usize, fresh: bool) -> &[Rect] {
+        self.damage.clear();
+        let mut canvas = Canvas { pixels, width: self.width, height: self.height, stride };
+        if let Some(s) = self.snow.as_mut() {
+            s.draw(&mut canvas, fresh, &mut self.damage);
+        }
+        &self.damage
+    }
+
+    pub fn image(&self, index: usize) -> Option<&Image> {
+        self.images().nth(index)
+    }
+
+    pub fn image_count(&self) -> usize {
+        self.images().count()
+    }
+
+    pub fn nodes(&self) -> &[Node] {
+        &self.nodes
+    }
+
+    pub fn status_json(&self) -> serde_json::Value {
+        self.config.to_json()
+    }
+
+    pub fn snow(&self) -> Option<&Snow> {
+        self.snow.as_ref()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// C interface (include/effects.h)
+// ---------------------------------------------------------------------------
+
+/// An image as C sees it.  `pixels` stays valid until the next
+/// ppfx_configure or ppfx_tick.
+#[repr(C)]
+pub struct PpfxImage {
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+    pub version: u64,
+    pub pixels: *const u8,
+}
+
+/// # Safety
+/// Returns an engine to be freed with ppfx_free.
+#[no_mangle]
+pub extern "C" fn ppfx_new(width: u32, height: u32, refresh_mhz: u32, software: bool) -> *mut Engine {
+    let seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(1);
+    Box::into_raw(Box::new(Engine::new(width, height, refresh_mhz, software, seed)))
+}
+
+/// # Safety
+/// `fx` comes from ppfx_new, or is NULL.
+#[no_mangle]
+pub unsafe extern "C" fn ppfx_free(fx: *mut Engine) {
+    if !fx.is_null() {
+        drop(Box::from_raw(fx));
+    }
+}
+
+/// Apply SetEffects parameters (a JSON object).  On false, `err` holds the
+/// name of the bad parameter.
+///
+/// # Safety
+/// `fx` from ppfx_new; `json` a NUL-terminated string; `err` `errlen` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn ppfx_configure(
+    fx: *mut Engine,
+    json: *const c_char,
+    err: *mut c_char,
+    errlen: usize,
+) -> bool {
+    let fx = &mut *fx;
+    let result = CStr::from_ptr(json)
+        .to_str()
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+        .ok_or_else(|| "parameters".to_string())
+        .and_then(|v| fx.configure(&v));
+    match result {
+        Ok(()) => true,
+        Err(name) => {
+            if !err.is_null() && errlen > 0 {
+                let bytes = name.as_bytes();
+                let n = bytes.len().min(errlen - 1);
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), err as *mut u8, n);
+                *err.add(n) = 0;
+            }
+            false
+        }
+    }
+}
+
+/// Is any effect switched on?
+///
+/// # Safety
+/// `fx` from ppfx_new.
+#[no_mangle]
+pub unsafe extern "C" fn ppfx_enabled(fx: *const Engine) -> bool {
+    (*fx).any_enabled()
+}
+
+/// # Safety
+/// `fx` from ppfx_new.
+#[no_mangle]
+pub unsafe extern "C" fn ppfx_pause(fx: *mut Engine) {
+    (*fx).pause();
+}
+
+/// Advance to `now_ns` (CLOCK_MONOTONIC).  Returns the CLOCK_MONOTONIC ns
+/// at which the next tick is due, or 0 when nothing animates.
+///
+/// # Safety
+/// `fx` from ppfx_new.
+#[no_mangle]
+pub unsafe extern "C" fn ppfx_tick(fx: *mut Engine, now_ns: u64) -> u64 {
+    (*fx).tick(now_ns).map_or(0, |t| t.max(1))
+}
+
+/// # Safety
+/// `fx` from ppfx_new.
+#[no_mangle]
+pub unsafe extern "C" fn ppfx_image_count(fx: *const Engine) -> usize {
+    (*fx).image_count()
+}
+
+/// # Safety
+/// `fx` from ppfx_new; `out` writable.
+#[no_mangle]
+pub unsafe extern "C" fn ppfx_image(fx: *const Engine, index: usize, out: *mut PpfxImage) -> bool {
+    match (*fx).image(index) {
+        Some(img) => {
+            *out = PpfxImage {
+                width: img.width,
+                height: img.height,
+                stride: img.width * 4,
+                version: img.version,
+                pixels: img.data.as_ptr(),
+            };
+            true
+        }
+        None => false,
+    }
+}
+
+/// The nodes, bottom to top; valid until the next ppfx_configure or
+/// ppfx_tick.
+///
+/// # Safety
+/// `fx` from ppfx_new; `count` writable.
+#[no_mangle]
+pub unsafe extern "C" fn ppfx_nodes(fx: *const Engine, count: *mut usize) -> *const Node {
+    let nodes = (*fx).nodes();
+    *count = nodes.len();
+    nodes.as_ptr()
+}
+
+/// Does anything draw on the canvas (so it needs one)?
+///
+/// # Safety
+/// `fx` from ppfx_new.
+#[no_mangle]
+pub unsafe extern "C" fn ppfx_canvas_enabled(fx: *const Engine) -> bool {
+    (*fx).canvas_enabled()
+}
+
+/// Draw the canvas after a tick; see Engine::draw_canvas.  Returns the
+/// changed rectangles (valid until the next call) and their count.
+///
+/// # Safety
+/// `fx` from ppfx_new; `pixels` holds the engine's height rows of `stride`
+/// bytes, at least width * 4 each; `count` writable.
+#[no_mangle]
+pub unsafe extern "C" fn ppfx_canvas_draw(
+    fx: *mut Engine,
+    pixels: *mut u8,
+    stride: u32,
+    fresh: bool,
+    count: *mut usize,
+) -> *const Rect {
+    let fx = &mut *fx;
+    let (w, h) = fx.canvas_size();
+    if pixels.is_null() || (stride as usize) < w as usize * 4 {
+        *count = 0;
+        return std::ptr::null();
+    }
+    let len = (h as usize - 1) * stride as usize + w as usize * 4;
+    let buf = std::slice::from_raw_parts_mut(pixels, len);
+    let rects = fx.draw_canvas(buf, stride as usize, fresh);
+    *count = rects.len();
+    rects.as_ptr()
+}
+
+/// The settings as the Effects type (without skip_slots), as JSON.  Free
+/// with ppfx_string_free.
+///
+/// # Safety
+/// `fx` from ppfx_new.
+#[no_mangle]
+pub unsafe extern "C" fn ppfx_status_json(fx: *const Engine) -> *mut c_char {
+    let s = (*fx).status_json().to_string();
+    CString::new(s).map_or(std::ptr::null_mut(), CString::into_raw)
+}
+
+/// # Safety
+/// `s` from ppfx_status_json, or NULL.
+#[no_mangle]
+pub unsafe extern "C" fn ppfx_string_free(s: *mut c_char) {
+    if !s.is_null() {
+        drop(CString::from_raw(s));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn idle_until_configured() {
+        let mut e = Engine::new(1920, 1080, 60_000, false, 1);
+        assert_eq!(e.tick(1_000_000), None);
+        assert!(e.nodes().is_empty());
+    }
+
+    #[test]
+    fn snow_ticks_at_the_frame_rate() {
+        let mut e = Engine::new(1920, 1080, 60_000, false, 1);
+        e.configure(&json!({"snow": {"enabled": true, "intensity": 50}})).unwrap();
+        let now = 5_000_000_000u64;
+        let next = e.tick(now).unwrap();
+        assert_eq!(next - now, (1e9 / 60.0) as u64);
+        assert!(e.canvas_enabled());
+        let mut px = vec![0u8; 1920 * 1080 * 4];
+        let n = e.draw_canvas(&mut px, 1920 * 4, true).len();
+        assert!(n > 0);
+        assert!(px.chunks_exact(4).any(|p| p[3] > 0));
+
+        // pixman: half the display rate; a cap below that wins.
+        let mut e = Engine::new(1920, 1080, 60_000, true, 1);
+        e.configure(&json!({"snow": {"enabled": true, "intensity": 50}})).unwrap();
+        assert_eq!(e.tick(now).unwrap() - now, (1e9 / 30.0) as u64);
+        e.configure(&json!({"max_fps": 20})).unwrap();
+        assert_eq!(e.tick(now).unwrap() - now, (1e9 / 20.0) as u64);
+    }
+
+    #[test]
+    fn switching_off_drops_everything() {
+        let mut e = Engine::new(1280, 800, 0, false, 1);
+        e.configure(&json!({"snow": {"enabled": true, "intensity": 50}})).unwrap();
+        e.tick(1);
+        assert!(e.canvas_enabled());
+        e.configure(&json!({"snow": {"enabled": false, "intensity": 50}})).unwrap();
+        assert!(!e.canvas_enabled());
+        assert_eq!(e.tick(2), None);
+        assert!(!e.any_enabled());
+    }
+
+    #[test]
+    fn ffi_round_trip() {
+        unsafe {
+            let fx = ppfx_new(800, 480, 60_000, false);
+            let mut err = [0 as c_char; 32];
+            let ok = CString::new(r#"{"snow":{"enabled":true,"intensity":200}}"#).unwrap();
+            assert!(!ppfx_configure(fx, ok.as_ptr(), err.as_mut_ptr(), err.len()));
+            assert_eq!(CStr::from_ptr(err.as_ptr()).to_str().unwrap(), "snow");
+            let ok = CString::new(r#"{"snow":{"enabled":true,"intensity":20}}"#).unwrap();
+            assert!(ppfx_configure(fx, ok.as_ptr(), err.as_mut_ptr(), err.len()));
+            assert!(ppfx_tick(fx, 10) > 10);
+            assert!(ppfx_canvas_enabled(fx));
+            let mut px = vec![0u8; 800 * 480 * 4];
+            let mut n = 0usize;
+            let rects = ppfx_canvas_draw(fx, px.as_mut_ptr(), 800 * 4, true, &mut n);
+            assert!(n > 0 && !rects.is_null());
+            let r = *rects;
+            assert!(r.x >= 0 && r.y >= 0 && r.x + r.width <= 800 && r.y + r.height <= 480);
+            assert!(ppfx_canvas_draw(fx, px.as_mut_ptr(), 10, false, &mut n).is_null());
+            assert_eq!(n, 0);
+            let s = ppfx_status_json(fx);
+            let v: serde_json::Value =
+                serde_json::from_str(CStr::from_ptr(s).to_str().unwrap()).unwrap();
+            assert_eq!(v["snow"]["intensity"], 20);
+            ppfx_string_free(s);
+            ppfx_free(fx);
+        }
+    }
+}

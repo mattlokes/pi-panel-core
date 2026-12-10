@@ -17,6 +17,7 @@
 #include <wlr/util/log.h>
 
 #include "clock.h"
+#include "effects.h"
 #include "input.h"
 #include "ipc.h"
 #include "transition.h"
@@ -61,7 +62,8 @@ struct server {
     struct wlr_scene_output_layout *scene_output_layout;
     struct wlr_scene_tree          *app_layer;     /* bottom: app surfaces */
     struct wlr_scene_rect          *fade_rect;     /* above apps: transition fade */
-    struct wlr_scene_tree          *overlay_layer; /* top: the clock, above the fade */
+    struct wlr_scene_tree          *overlay_layer; /* top, above the fade: the
+                                                     * effects, then the clock */
 
     /* XDG shell */
     struct wlr_xdg_shell           *xdg_shell;
@@ -88,6 +90,7 @@ struct server {
     struct ipc_server               ipc;
     struct transition_state         transition;
     struct clock_state              clock;
+    struct effects_state            effects;
 };
 
 struct server_config {

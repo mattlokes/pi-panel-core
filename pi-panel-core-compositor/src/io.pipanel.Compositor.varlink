@@ -43,13 +43,62 @@ type Clock (
   size: int
 )
 
+# Falling snow (after DeckScapes). intensity 10-100; above 50 the wind gusts
+# and it turns into a storm.
+type Snow (
+  enabled: bool,
+  intensity: int
+)
+
+# Ice growing in from the edges of the screen. intensity 10-100.
+type Frost (
+  enabled: bool,
+  intensity: int
+)
+
+# A string of Christmas lights along the top of the screen.
+type Lights (
+  enabled: bool,
+  bulb: (incandescent, c9, led, fairy),
+  style: (scalloped, roof, natural),
+  palette: (multi, warm, redgreen, ice),
+  sequence: (steady, alternating, fade, chase, breathing, twinkle),
+  speed: (normal, fast),
+  # 10-100
+  brightness: int
+)
+
+# Snow piling up along the bottom of the screen while it snows.
+type Bank (
+  enabled: bool,
+  # how deep it gets, in percent of the output height: 1-25
+  max_height: int
+)
+
+# The overlay effects, drawn above every app and the fade, below the clock.
+type Effects (
+  snow: Snow,
+  frost: Frost,
+  lights: Lights,
+  bank: Bank,
+  # slots that hide every effect while shown, e.g. video, which an overlay
+  # would keep from going to the display directly
+  skip_slots: []string,
+  # updates per second at most; 0 = automatic: the display's refresh rate,
+  # half that with the pixman (software) renderer
+  max_fps: int,
+  # snowflakes at most; 0 = automatic: 500, or 200 with pixman
+  max_flakes: int
+)
+
 type Status (
   # name of the visible slot, if any
   active: ?string,
   transitioning: bool,
   output_power: bool,
   output: ?Output,
-  clock: Clock
+  clock: Clock,
+  effects: Effects
 )
 
 type Event (
@@ -64,7 +113,8 @@ type Event (
     transition_started,
     transition_finished,
     output_power_changed,
-    clock_changed
+    clock_changed,
+    effects_changed
   ),
   # every event carries the current status
   status: Status,
@@ -101,6 +151,19 @@ method SetClock(
   position: ?(top_left, top_right, bottom_left, bottom_right, center),
   size: ?int
 ) -> (clock: Clock)
+
+# Change the overlay effects. Each part given replaces that part whole;
+# omitted parts keep their values. Every effect starts switched off.
+# max_fps is 0-240 and max_flakes 0-1000.
+method SetEffects(
+  snow: ?Snow,
+  frost: ?Frost,
+  lights: ?Lights,
+  bank: ?Bank,
+  skip_slots: ?[]string,
+  max_fps: ?int,
+  max_flakes: ?int
+) -> (effects: Effects)
 
 # Shut the compositor down cleanly.
 method Quit() -> ()

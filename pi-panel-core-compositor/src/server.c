@@ -33,6 +33,7 @@ static void handle_output_frame(struct wl_listener *listener, void *data) {
     if (!scene_output) {
         return;
     }
+    effects_frame(&output->server->effects, output->wlr_output);
     wlr_scene_output_commit(scene_output, NULL);
 
     struct timespec now;
@@ -57,6 +58,7 @@ static void handle_output_destroy(struct wl_listener *listener, void *data) {
     wl_list_remove(&output->link);
 
     if (output->server->primary_output == output->wlr_output) {
+        effects_output_changed(&output->server->effects, NULL);
         output->server->primary_output = NULL;
         output->server->output_width   = 0;
         output->server->output_height  = 0;
@@ -142,6 +144,7 @@ static void handle_new_output(struct wl_listener *listener, void *data) {
         }
 
         clock_output_changed(&server->clock);
+        effects_output_changed(&server->effects, wlr_output);
     }
 }
 
@@ -210,6 +213,7 @@ bool server_set_output_power(struct server *server, bool on) {
         server->output_power = on;
         wlr_log(WLR_INFO, "Output power %s", on ? "on" : "off");
         ipc_event(server, "output_power_changed");
+        effects_update_visibility(&server->effects);
     }
     return ok;
 }
@@ -286,7 +290,8 @@ bool server_init(struct server *server, const struct server_config *cfg) {
         wlr_log(WLR_ERROR, "Failed to create app_layer scene tree");
         return false;
     }
-    /* Overlays (the clock) go above everything, the fade included */
+    /* Overlays go above everything, the fade included: the effects
+     * (effects_init makes their tree first) and the clock */
     server->overlay_layer =
         wlr_scene_tree_create(&server->scene->tree);
     if (!server->overlay_layer) {
@@ -327,6 +332,7 @@ bool server_init(struct server *server, const struct server_config *cfg) {
     /* 11. Transition engine and the clock overlay (off until SetClock) */
     transition_init(&server->transition, server);
     clock_init(&server->clock, server);
+    effects_init(&server->effects, server);
 
     /* 12. Exit cleanly on INT/TERM so server_finish() runs and the IPC socket
      *     is unlinked.  (systemd stops us with SIGTERM.) */
@@ -369,6 +375,7 @@ bool server_init(struct server *server, const struct server_config *cfg) {
 void server_finish(struct server *server) {
     transition_finish(&server->transition);
     clock_finish(&server->clock);
+    effects_finish(&server->effects);
     ipc_finish(&server->ipc);
     input_finish(&server->input);
 

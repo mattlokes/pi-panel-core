@@ -17,12 +17,21 @@ wayland_sv = dependency('wayland-server', required: true)
 xkbcommon  = dependency('xkbcommon', required: true)
 pixman     = dependency('pixman-1', required: true)
 libm       = cc.find_library('m', required: true)
+threads    = dependency('threads')
+libdl      = cc.find_library('dl', required: false)
 
 # The clock's font is read at run time from the source tree: the unit runs
 # the compositor out of build/, next to it.
 clock_font = get_option('clock_font')
 if clock_font == ''
   clock_font = meson.project_source_root() / 'fonts' / 'InterDisplayClock-SemiBold.ttf'
+endif
+
+# The effects share one texture per image through wlr_client_buffer_create,
+# which wlroots exports but keeps out of its public headers.  Without it each
+# scene node uploads its own copy (fine with pixman, slower on the GPU).
+if cc.has_function('wlr_client_buffer_create', dependencies: wlroots)
+  add_project_arguments('-DHAVE_WLR_CLIENT_BUFFER_CREATE', language: 'c')
 endif
 
 add_project_arguments(
@@ -82,6 +91,21 @@ stb_truetype = static_library('stb_truetype', 'src/vendor/stb_truetype.c',
   c_args: ['-w'],
 )
 
+# The effects engine (snow, frost, lights, snow bank) is a Rust static
+# library: effects/, built by cargo from Debian's packaged crates (see
+# effects/.cargo/config.toml).  Cargo tracks its own sources, so the target
+# always runs and cargo decides whether anything changed.
+find_program('cargo', required: true)
+effects_lib = custom_target('pipanel_effects',
+  output:  'libpipanel_effects.a',
+  command: [python, files('tools/cargo-build.py'),
+            meson.project_source_root() / 'effects',
+            meson.project_build_root() / 'effects-target',
+            '@OUTPUT@'],
+  build_always_stale: true,
+  console: true,
+)
+
 src = files(
   'src/main.c',
   'src/server.c',
@@ -93,12 +117,14 @@ src = files(
   'src/transition.c',
   'src/clock.c',
   'src/clock_render.c',
+  'src/effects.c',
+  'src/mem_buffer.c',
 )
 
 executable('pi-panel-compositor',
   sources: [src, xdg_shell_h, interface_h],
-  dependencies: [wlroots, wayland_sv, xkbcommon, pixman, libm],
-  link_with: [cjson, stb_truetype],
+  dependencies: [wlroots, wayland_sv, xkbcommon, pixman, libm, threads, libdl],
+  link_with: [cjson, stb_truetype, effects_lib],
   include_directories: include_directories('include', 'src/vendor'),
   install: true,
   install_dir: get_option('bindir'),

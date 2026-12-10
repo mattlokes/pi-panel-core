@@ -25,10 +25,19 @@ libpixman-1-dev
 libdrm-dev
 meson
 ninja-build
+rustc                   # the effects engine (pi-panel-core-compositor/effects, Rust)
+cargo
+librust-tiny-skia-dev   # its crates, from Debian: the build is offline
+librust-resvg-dev
+librust-serde-json-dev
 ```
 
 `pkg-config`, `gcc` (`build-essential`) and `python3` (tools/embed.py) are
 already in Lite.
+
+The Rust lines were added on 2026-12-10 with the overlay effects. They were
+installed on starscream (trixie, rustc 1.85.1), not measured on Lite like the
+rest.
 
 ## Runtime
 

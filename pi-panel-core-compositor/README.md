@@ -26,6 +26,7 @@ pi-panel-ctl ──Varlink──▶ compositor  ◀──Wayland── pi-panel-
 - **Transitions**: fade to black and back (about 500 ms each way), or an instant cut.
 - **Display power**: turn the output off and on, e.g. for night time.
 - **Clock overlay**: the time in a corner (or centred), drawn above every app and through fades. Off until `SetClock` turns it on.
+- **Overlay effects**: falling snow, frost on the screen's edges, Christmas lights along the top and a snow bank along the bottom, after [DeckScapes](https://github.com/mrkingjaydee/DeckScapes). They are drawn above every app and through fades, below the clock. All are off until `SetEffects` turns them on.
 - **Varlink IPC**: introspectable, with a push-based `Subscribe` and no polling.
 - **Touchscreen forwarding** to the visible window. This has not been tested on hardware yet.
 
@@ -34,7 +35,9 @@ pi-panel-ctl ──Varlink──▶ compositor  ◀──Wayland── pi-panel-
 ```bash
 sudo apt install libwlroots-0.19-dev libwayland-dev libwayland-bin \
                  wayland-protocols libxkbcommon-dev libpixman-1-dev \
-                 libdrm-dev meson ninja-build pkg-config python3
+                 libdrm-dev meson ninja-build pkg-config python3 \
+                 rustc cargo librust-tiny-skia-dev librust-resvg-dev \
+                 librust-serde-json-dev
 ```
 
 `libwlroots-0.19-dev` comes from `archive.raspberrypi.com`, which Raspberry Pi
@@ -51,6 +54,21 @@ with fixed-width digits (SIL OFL; [fonts/README.md](fonts/README.md) says how
 it is made). `-Dclock_font=PATH` picks another. If the font won't load, the
 clock uses DejaVu Sans Bold. To look at the rasterizer's output without a
 compositor, run `build/clock-preview FONT.ttf "12:34" 64 > clock.pam`.
+
+The overlay effects are a Rust static library in [effects/](effects), which
+meson builds with cargo. Its crates come from Debian's `librust-*-dev`
+packages: `effects/.cargo/config.toml` points cargo at
+`/usr/share/cargo/registry`, and the build never goes to crates.io. The
+effects are ported from [DeckScapes](https://github.com/mrkingjaydee/DeckScapes)
+(BSD-3-Clause, see [effects/LICENSE.DeckScapes](effects/LICENSE.DeckScapes)).
+To look at them without a compositor:
+
+```bash
+cd effects
+cargo run --release --bin effects-preview -- --out /tmp/fx --frames 30 \
+    '{"snow": {"enabled": true, "intensity": 80}}'
+cargo test
+```
 
 ## Build
 

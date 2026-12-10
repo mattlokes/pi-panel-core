@@ -353,6 +353,7 @@ void view_activate(struct view *view) {
     wlr_log(WLR_DEBUG, "Activated view id=%d name='%s'",
         view->id, view_name(view, buf, sizeof(buf)));
     ipc_event(server, "active_changed");
+    effects_update_visibility(&server->effects);
 }
 
 void view_hide(struct view *view) {
@@ -363,6 +364,7 @@ void view_hide(struct view *view) {
     view->active = false;
     if (view->server->active_view == view) {
         view->server->active_view = NULL;
+        effects_update_visibility(&view->server->effects);
     }
 }
 
