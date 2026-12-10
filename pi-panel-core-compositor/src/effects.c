@@ -301,7 +301,12 @@ static void apply_canvas(struct effects_state *es) {
         return;
     }
 #endif
+    /* Setting the buffer it already shows makes the scene unlock it before
+     * locking it again: with the scene's lock the only one (as apply_damage
+     * wants), that frees it first.  Hold it across the call. */
+    wlr_buffer_lock(c->shown);
     wlr_scene_buffer_set_buffer_with_damage(c->sb, c->shown, &damage);
+    wlr_buffer_unlock(c->shown);
     pixman_region32_fini(&damage);
 }
 

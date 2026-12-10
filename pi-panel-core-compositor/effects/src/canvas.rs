@@ -171,37 +171,47 @@ mod tests {
     }
 }
 
-/// Damage cells, in pixels.  A damage rectangle costs the renderer per layer
-/// it crosses (pixman composites each rectangle separately; the GPU renderer
-/// draws each scissored), so hundreds of flake-sized rectangles cost more
-/// than repainting larger areas once.
-pub const CELL: i32 = 64;
+/// A damage rectangle costs the renderer per layer it crosses (pixman
+/// composites each rectangle separately; the GPU renderer draws each
+/// scissored), so hundreds of flake-sized rectangles cost more than
+/// repainting larger areas once.  On the GPU every damaged pixel is also
+/// uploaded, so there smaller cells, and never the whole canvas, win.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Merge {
+    /// Cell size, pixels.
+    pub cell: i32,
+    /// Past this share of the canvas, damage all of it.
+    pub full_share: f32,
+}
 
-/// Merge `rects` into few large ones: the 64px cells they touch, joined
-/// into runs along each row, and runs that line up across rows into one.
-/// When that covers more than `full_share` of the canvas, the whole canvas
-/// is cheaper.
-pub fn coalesce(rects: &[Rect], width: u32, height: u32, full_share: f32, out: &mut Vec<Rect>) {
+pub const MERGE_PIXMAN: Merge = Merge { cell: 64, full_share: 0.5 };
+pub const MERGE_GPU: Merge = Merge { cell: 32, full_share: 2.0 };
+
+/// Merge `rects` into few large ones: the cells they touch, joined into
+/// runs along each row, and runs that line up across rows into one.  When
+/// that covers more than `m.full_share` of the canvas, the whole canvas.
+pub fn coalesce(rects: &[Rect], width: u32, height: u32, m: Merge, out: &mut Vec<Rect>) {
+    let (cell, full_share) = (m.cell.max(1), m.full_share);
     out.clear();
     if rects.is_empty() {
         return;
     }
     let (w, h) = (width as i32, height as i32);
-    let cols = (w + CELL - 1) / CELL;
-    let rows = (h + CELL - 1) / CELL;
+    let cols = (w + cell - 1) / cell;
+    let rows = (h + cell - 1) / cell;
     let mut dirty = vec![false; (cols * rows) as usize];
     for r in rects {
         let r = r.clip(width, height);
         if r.is_empty() {
             continue;
         }
-        for cy in r.y / CELL..=(r.y + r.height - 1) / CELL {
-            for cx in r.x / CELL..=(r.x + r.width - 1) / CELL {
+        for cy in r.y / cell..=(r.y + r.height - 1) / cell {
+            for cx in r.x / cell..=(r.x + r.width - 1) / cell {
                 dirty[(cy * cols + cx) as usize] = true;
             }
         }
     }
-    let area: i64 = dirty.iter().filter(|&&d| d).count() as i64 * (CELL * CELL) as i64;
+    let area: i64 = dirty.iter().filter(|&&d| d).count() as i64 * (cell * cell) as i64;
     if area as f32 > full_share * (w as i64 * h as i64) as f32 {
         out.push(Rect { x: 0, y: 0, width: w, height: h });
         return;
@@ -226,11 +236,11 @@ pub fn coalesce(rects: &[Rect], width: u32, height: u32, full_share: f32, out: &
         for (c0, c1) in row_runs {
             match open.iter().find(|o| o.0 == c0 && o.1 == c1) {
                 Some(&(_, _, i)) => {
-                    out[i].height += CELL;
+                    out[i].height += cell;
                     next_open.push((c0, c1, i));
                 }
                 None => {
-                    out.push(Rect { x: c0 * CELL, y: cy * CELL, width: (c1 - c0) * CELL, height: CELL });
+                    out.push(Rect { x: c0 * cell, y: cy * cell, width: (c1 - c0) * cell, height: cell });
                     next_open.push((c0, c1, out.len() - 1));
                 }
             }
@@ -255,10 +265,10 @@ mod coalesce_tests {
         let mut out = Vec::new();
         // Two flakes in neighbouring cells of one row, one a row below in
         // the same columns: one rectangle two cells wide, two high.
-        coalesce(&[r(10, 10, 8, 8), r(70, 20, 8, 8), r(5, 70, 100, 8)], 640, 400, 0.9, &mut out);
+        coalesce(&[r(10, 10, 8, 8), r(70, 20, 8, 8), r(5, 70, 100, 8)], 640, 400, Merge { cell: 64, full_share: 0.9 }, &mut out);
         assert_eq!(out, vec![r(0, 0, 128, 128)]);
         // Apart: separate rectangles, clipped to the canvas.
-        coalesce(&[r(0, 0, 4, 4), r(630, 390, 20, 20)], 640, 400, 0.9, &mut out);
+        coalesce(&[r(0, 0, 4, 4), r(630, 390, 20, 20)], 640, 400, Merge { cell: 64, full_share: 0.9 }, &mut out);
         assert_eq!(out, vec![r(0, 0, 64, 64), r(576, 384, 64, 16)]);
     }
 
@@ -266,9 +276,9 @@ mod coalesce_tests {
     fn whole_canvas_past_the_share() {
         let mut out = Vec::new();
         let many: Vec<Rect> = (0..100).map(|i| r((i * 37) % 600, (i * 53) % 380, 10, 10)).collect();
-        coalesce(&many, 640, 400, 0.3, &mut out);
+        coalesce(&many, 640, 400, Merge { cell: 64, full_share: 0.3 }, &mut out);
         assert_eq!(out, vec![r(0, 0, 640, 400)]);
-        coalesce(&[], 640, 400, 0.3, &mut out);
+        coalesce(&[], 640, 400, MERGE_PIXMAN, &mut out);
         assert!(out.is_empty());
     }
 }

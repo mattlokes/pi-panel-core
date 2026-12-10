@@ -37,6 +37,19 @@ use snow::{Ground, Snow};
 /// Snow wants every frame it can get; nothing else does yet.
 const FRAME_ASAP: f64 = 0.0;
 
+/// The canvas damage merge for the renderer; PPFX_DAMAGE=CELL,SHARE in the
+/// environment overrides it, for tuning on a panel.
+fn damage_merge(software: bool) -> canvas::Merge {
+    let base = if software { canvas::MERGE_PIXMAN } else { canvas::MERGE_GPU };
+    std::env::var("PPFX_DAMAGE")
+        .ok()
+        .and_then(|v| {
+            let (c, s) = v.split_once(',')?;
+            Some(canvas::Merge { cell: c.trim().parse().ok()?, full_share: s.trim().parse().ok()? })
+        })
+        .unwrap_or(base)
+}
+
 pub struct Engine {
     width: u32,
     height: u32,
@@ -60,6 +73,8 @@ pub struct Engine {
     damage: Vec<Rect>,
     /// Lights just switched off: their strip is to go from the canvas.
     lights_gone: Option<Rect>,
+    /// How canvas damage is merged, for this renderer.
+    merge: canvas::Merge,
 }
 
 impl Engine {
@@ -82,6 +97,7 @@ impl Engine {
             touched: Vec::new(),
             damage: Vec::new(),
             lights_gone: None,
+            merge: damage_merge(software),
         }
     }
 
@@ -297,7 +313,7 @@ impl Engine {
             // again anyway.
             s.draw(&mut canvas, fresh, &mut self.touched);
         }
-        canvas::coalesce(&self.touched, self.width, self.height, 0.5, &mut self.damage);
+        canvas::coalesce(&self.touched, self.width, self.height, self.merge, &mut self.damage);
         &self.damage
     }
 
