@@ -16,6 +16,7 @@
 
 pub mod canvas;
 pub mod config;
+pub mod frost;
 pub mod image;
 pub mod rng;
 pub mod snow;
@@ -24,6 +25,7 @@ use std::ffi::{c_char, CStr, CString};
 
 use canvas::{Canvas, Rect};
 use config::Config;
+use frost::Frost;
 use image::{Image, Node};
 use snow::Snow;
 
@@ -36,9 +38,12 @@ pub struct Engine {
     /// Hz; the display's, or 60 when it reports none.
     refresh: f64,
     software: bool,
+    /// Paint slow pictures (frost) on worker threads.
+    threaded: bool,
     seed: u64,
     config: Config,
     snow: Option<Snow>,
+    frost: Option<Frost>,
     /// Monotonic ns of the first tick: effect clocks count from there, so
     /// they stay small enough for f32 maths.
     epoch: Option<u64>,
@@ -54,21 +59,31 @@ impl Engine {
             height: height.max(1),
             refresh,
             software,
+            threaded: false,
             seed,
             config: Config::default(),
             snow: None,
+            frost: None,
             epoch: None,
             nodes: Vec::new(),
             damage: Vec::new(),
         }
     }
 
+    /// Paint slow pictures on worker threads, as the compositor wants:
+    /// frames then arrive a tick or more late.  Off by default, so tests
+    /// and previews get every frame at once.
+    pub fn set_threaded(&mut self, on: bool) {
+        self.threaded = on;
+    }
+
     pub fn config(&self) -> &Config {
         &self.config
     }
 
+    /// Is anything on, or still on its way out?
     pub fn any_enabled(&self) -> bool {
-        self.config.any_enabled()
+        self.config.any_enabled() || self.frost.is_some()
     }
 
     fn max_flakes(&self) -> usize {
@@ -112,7 +127,23 @@ impl Engine {
             self.snow =
                 Some(Snow::new(self.width, self.height, snow_cfg.intensity, max_flakes, seed));
         }
-        self.nodes.clear();
+
+        // Frost eases in and out (index.tsx commitFrost): growing from
+        // nothing takes 10 s, melting 2.5 s, a change 1.5 s.
+        let frost_cfg = self.config.frost.clone();
+        match (frost_cfg.enabled, self.frost.as_mut()) {
+            (true, Some(f)) => {
+                let t = if f.target() > 0.0 { frost::CHANGE_MS } else { frost::GROW_MS };
+                f.set_target(frost_cfg.intensity as f32, t);
+            }
+            (true, None) => {
+                let mut f = Frost::new(self.width, self.height, self.threaded);
+                f.set_target(frost_cfg.intensity as f32, frost::GROW_MS);
+                self.frost = Some(f);
+            }
+            (false, Some(f)) => f.set_target(0.0, frost::MELT_MS),
+            (false, None) => {}
+        }
         Ok(())
     }
 
@@ -137,6 +168,14 @@ impl Engine {
             s.step(time, None);
             want(FRAME_ASAP);
         }
+        if let Some(f) = self.frost.as_mut() {
+            if let Some(ms) = f.tick(time) {
+                want(ms);
+            }
+            if f.finished() {
+                self.frost = None;
+            }
+        }
 
         self.rebuild_nodes();
         let period = 1000.0 / self.fps();
@@ -146,11 +185,18 @@ impl Engine {
     fn rebuild_nodes(&mut self) {
         self.nodes.clear();
         // Bottom to top: frost, bank, lights; the canvas (snow) goes above.
+        // Image indices count up in the same order.
+        let mut base = 0u32;
+        if let Some(f) = self.frost.as_ref() {
+            f.nodes(base, &mut self.nodes);
+            base += f.images().len() as u32;
+        }
+        let _ = base;
     }
 
     /// Every image, in index order (the order the effects stack in).
     pub fn images(&self) -> impl Iterator<Item = &Image> {
-        std::iter::empty()
+        self.frost.iter().flat_map(|f| f.images().iter())
     }
 
     /// Does anything draw on the canvas?
@@ -218,7 +264,9 @@ pub extern "C" fn ppfx_new(width: u32, height: u32, refresh_mhz: u32, software: 
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos() as u64)
         .unwrap_or(1);
-    Box::into_raw(Box::new(Engine::new(width, height, refresh_mhz, software, seed)))
+    let mut engine = Engine::new(width, height, refresh_mhz, software, seed);
+    engine.set_threaded(true);
+    Box::into_raw(Box::new(engine))
 }
 
 /// # Safety
@@ -426,6 +474,31 @@ mod tests {
         assert!(!e.canvas_enabled());
         assert_eq!(e.tick(2), None);
         assert!(!e.any_enabled());
+    }
+
+    #[test]
+    fn frost_grows_and_melts_away() {
+        let mut e = Engine::new(1280, 800, 60_000, false, 1);
+        e.configure(&json!({"frost": {"enabled": true, "intensity": 50}})).unwrap();
+        let mut now = 1_000_000_000u64;
+        let mut ticks = 0;
+        while let Some(next) = e.tick(now) {
+            assert!(next > now);
+            now = next;
+            ticks += 1;
+            assert!(ticks < 2000, "never settles");
+        }
+        // About 10 s at 30 frames a second, then still.
+        assert!((250..400).contains(&ticks), "{ticks} ticks");
+        assert_eq!(e.nodes().len(), 4);
+        assert_eq!(e.image_count(), 4);
+        e.configure(&json!({"frost": {"enabled": false, "intensity": 50}})).unwrap();
+        assert!(e.any_enabled(), "still melting");
+        while let Some(next) = e.tick(now) {
+            now = next;
+        }
+        assert!(!e.any_enabled());
+        assert!(e.nodes().is_empty());
     }
 
     #[test]
