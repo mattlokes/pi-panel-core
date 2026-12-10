@@ -72,7 +72,9 @@ type Clock (
 type Snow (
   enabled: bool,
   # 10-100; above 50 the wind gusts and it turns into a storm
-  intensity: int
+  intensity: int,
+  # DeckScapes' flakes, or plain round dots of different sizes
+  shape: (flakes, dots)
 )
 
 type Frost (
@@ -115,7 +117,7 @@ type Effects (
 )
 
 # A change to Effects: every field may be left out (kept as it is).
-type SnowChange (enabled: ?bool, intensity: ?int)
+type SnowChange (enabled: ?bool, intensity: ?int, shape: ?(flakes, dots))
 type FrostChange (enabled: ?bool, intensity: ?int)
 type LightsChange (
   enabled: ?bool,

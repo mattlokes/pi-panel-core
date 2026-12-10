@@ -247,6 +247,7 @@ EFFECT_INTENSITY = (10, 100)
 BANK_HEIGHT = (1, 25)
 EFFECTS_FPS_MAX = 240
 EFFECTS_FLAKES_MAX = 1000
+SNOW_SHAPES = ("flakes", "dots")
 LIGHT_CHOICES = {
     "bulb": ("incandescent", "c9", "led", "fairy"),
     "style": ("scalloped", "roof", "natural"),
@@ -264,7 +265,7 @@ LIGHT_PRESETS: dict[str, dict[str, Any]] = {
               "sequence": "twinkle", "speed": "normal", "brightness": 100},
 }
 _EFFECT_DEFAULTS: dict[str, Any] = {
-    "snow": {"enabled": False, "intensity": 50},
+    "snow": {"enabled": False, "intensity": 50, "shape": "flakes"},
     "frost": {"enabled": False, "intensity": 40},
     "lights": {"enabled": False, "bulb": "incandescent", "style": "scalloped",
                "palette": "multi", "sequence": "steady", "speed": "normal",
@@ -348,6 +349,8 @@ class EffectsSettings:
             raise ValidationError(f"{part}.enabled must be true or false")
         if part in ("snow", "frost"):
             _int_in(new["intensity"], *EFFECT_INTENSITY, f"{part}.intensity")
+            if part == "snow" and new["shape"] not in SNOW_SHAPES:
+                raise ValidationError(f"snow.shape must be one of {', '.join(SNOW_SHAPES)}")
         elif part == "bank":
             _int_in(new["max_height"], *BANK_HEIGHT, "bank.max_height")
         else:

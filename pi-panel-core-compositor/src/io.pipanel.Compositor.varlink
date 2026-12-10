@@ -47,7 +47,10 @@ type Clock (
 # and it turns into a storm.
 type Snow (
   enabled: bool,
-  intensity: int
+  intensity: int,
+  # DeckScapes' flakes, or plain round dots of different sizes; leaving it
+  # out of SetEffects means flakes. Always reported.
+  shape: ?(flakes, dots)
 )
 
 # Ice growing in from the edges of the screen. intensity 10-100.

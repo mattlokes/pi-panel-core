@@ -27,6 +27,7 @@ Hand edits take effect with `pi-panel-ctl reload` (or SIGHUP, or a restart).
     [effects.snow]
     enabled = true
     intensity = 50                # 10-100
+    shape = "dots"                # or "flakes" (the default)
     [effects.lights]
     enabled = true
     preset = "vintage"            # or set bulb, style, palette, sequence, ...

@@ -22,6 +22,7 @@ use tiny_skia::{
 };
 
 use crate::canvas::{Canvas, Rect};
+use crate::config::Shape;
 use crate::image::Image;
 use crate::rng::Rng;
 
@@ -40,6 +41,10 @@ const FRAME_SPAN: [f32; KINDS] = [
 
 /// The sprites' canvas size in the original.
 const SPRITE_BOX: u32 = 64;
+
+/// Dots: a flake's radius times this is the dot's box (its soft edge
+/// included), about the size its fluffy flake would look.
+const DOT_MULT: f32 = 2.8;
 
 /// The biggest flake: radius 3.2 times the crystals' 4.5 multiplier.
 const MAX_FLAKE_SIZE: f32 = 3.2 * 4.5;
@@ -95,13 +100,14 @@ pub struct Snow {
     gust_target: f32,
     next_gust: f64,
     gust_response: f32,
+    shape: Shape,
     sprites: Sprites,
     /// Where the last draw put flakes: erased by the next.
     drawn: Vec<Rect>,
 }
 
 impl Snow {
-    pub fn new(out_w: u32, out_h: u32, intensity: u32, max_flakes: usize, seed: u64) -> Snow {
+    pub fn new(out_w: u32, out_h: u32, intensity: u32, shape: Shape, max_flakes: usize, seed: u64) -> Snow {
         let scale = deck_scale(out_w, out_h);
         let intensity = intensity as f32;
         Snow {
@@ -119,13 +125,22 @@ impl Snow {
             gust_target: 0.0,
             next_gust: 0.0,
             gust_response: 1.5,
-            sprites: Sprites::new(scale),
+            shape,
+            sprites: Sprites::new(scale, shape),
             drawn: Vec::new(),
         }
     }
 
     pub fn set_intensity(&mut self, value: u32) {
         self.intensity = (value as f32).clamp(10.0, 100.0);
+    }
+
+    /// Flakes or dots.  The flakes keep falling where they are.
+    pub fn set_shape(&mut self, shape: Shape) {
+        if shape != self.shape {
+            self.shape = shape;
+            self.sprites = Sprites::new(self.scale, shape);
+        }
     }
 
     pub fn set_max_flakes(&mut self, n: usize) {
@@ -316,8 +331,10 @@ impl Snow {
                 damage.push(r);
             }
         }
+        let dots = self.shape == Shape::Dots;
         for f in &self.flakes {
             let (mult, alpha) = match f.sprite {
+                _ if dots => (DOT_MULT, f.opacity),
                 4 | 5 => (4.5, f.opacity),
                 6 | 7 => (4.2, f.opacity * 0.9),
                 _ => (3.2, f.opacity),
@@ -337,15 +354,17 @@ impl Snow {
 }
 
 /// Every sprite kind, at each size on the ladder and each rotation frame.
-/// Image index = kind_base[kind] + frame * sizes.len() + size_index.
+/// Image index = kind_base[kind] + frame * sizes.len() + size_index.  For
+/// dots, one image per size: a disc looks the same at any angle.
 struct Sprites {
     sizes: Vec<u32>,
     kind_base: [u32; KINDS],
     images: Vec<Image>,
+    dots: bool,
 }
 
 impl Sprites {
-    fn new(scale: f32) -> Sprites {
+    fn new(scale: f32, shape: Shape) -> Sprites {
         // Integer pixel sizes about 20% apart, from 2px to the largest flake.
         let largest = (MAX_FLAKE_SIZE * scale).ceil().max(2.0) as u32 + 1;
         let mut sizes = vec![2u32];
@@ -356,6 +375,13 @@ impl Sprites {
 
         let mut kind_base = [0u32; KINDS];
         let mut images = Vec::new();
+        if shape == Shape::Dots {
+            let big = draw_dot(SPRITE_BOX.max(*sizes.last().unwrap()));
+            for &size in &sizes {
+                images.push(Image::from_pixmap(crate::image::shrink(&big, size)));
+            }
+            return Sprites { sizes, kind_base, images, dots: true };
+        }
         for kind in 0..KINDS {
             kind_base[kind] = images.len() as u32;
             for frame in 0..FRAMES[kind] {
@@ -368,7 +394,7 @@ impl Sprites {
                 }
             }
         }
-        Sprites { sizes, kind_base, images }
+        Sprites { sizes, kind_base, images, dots: false }
     }
 
     /// The pre-drawn image nearest to a flake of `px` pixels at `rotation`,
@@ -383,6 +409,9 @@ impl Sprites {
             })
             .map(|(i, _)| i)
             .unwrap_or(0);
+        if self.dots {
+            return (si as u32, self.sizes[si]);
+        }
         let frames = FRAMES[kind];
         let span = FRAME_SPAN[kind];
         let turn = rotation.rem_euclid(span) / span;
@@ -390,6 +419,30 @@ impl Sprites {
         let index = self.kind_base[kind] + (frame * self.sizes.len() + si) as u32;
         (index, self.sizes[si])
     }
+}
+
+/// A round dot filling `size` x `size`: solid in the middle, its last
+/// fifth fading out.
+pub fn draw_dot(size: u32) -> Pixmap {
+    let mut pm = Pixmap::new(size, size).unwrap();
+    let half = size as f32 / 2.0;
+    let shader = RadialGradient::new(
+        Point::from_xy(half, half),
+        Point::from_xy(half, half),
+        half,
+        vec![
+            GradientStop::new(0.0, color(255, 255, 255, 1.0)),
+            GradientStop::new(0.8, color(246, 250, 255, 1.0)),
+            GradientStop::new(1.0, color(240, 246, 255, 0.0)),
+        ],
+        SpreadMode::Pad,
+        Transform::identity(),
+    )
+    .unwrap();
+    let paint = Paint { shader, anti_alias: true, ..Paint::default() };
+    let rect = SkRect::from_xywh(0.0, 0.0, size as f32, size as f32).unwrap();
+    pm.fill_rect(rect, &paint, Transform::identity(), None);
+    pm
 }
 
 fn color(r: u8, g: u8, b: u8, a: f32) -> Color {
@@ -490,7 +543,7 @@ mod tests {
 
     #[test]
     fn flakes_follow_intensity_and_cap() {
-        let mut s = Snow::new(1920, 1080, 50, 1000, 1);
+        let mut s = Snow::new(1920, 1080, 50, Shape::Flakes, 1000, 1);
         let mut t = 0.0;
         for _ in 0..60 {
             t += 16.7;
@@ -504,7 +557,7 @@ mod tests {
 
     #[test]
     fn flakes_stay_near_the_screen() {
-        let mut s = Snow::new(1280, 800, 100, 1000, 2);
+        let mut s = Snow::new(1280, 800, 100, Shape::Flakes, 1000, 2);
         let mut t = 0.0;
         for _ in 0..2000 {
             t += 16.7;
@@ -518,8 +571,27 @@ mod tests {
     }
 
     #[test]
+    fn dots_are_one_image_per_size() {
+        let mut s = Snow::new(1920, 1080, 50, Shape::Dots, 1000, 3);
+        assert_eq!(s.sprites().len(), s.sprites.sizes.len());
+        assert!(s.sprites().iter().all(|i| !i.is_clear()));
+        // Sizes still vary with each flake's radius.
+        s.step(16.0, None);
+        let (w, h) = (1920u32, 1080u32);
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        let mut damage = Vec::new();
+        let mut c = Canvas { pixels: &mut px, width: w, height: h, stride: w as usize * 4, background: None };
+        s.draw(&mut c, true, &mut damage);
+        let widths: std::collections::HashSet<i32> = damage.iter().map(|r| r.width).collect();
+        assert!(widths.len() > 3, "{widths:?}");
+        // Back to flakes: the full set again.
+        s.set_shape(Shape::Flakes);
+        assert!(s.sprites().len() > 10 * s.sprites.sizes.len());
+    }
+
+    #[test]
     fn sprites_cover_every_flake_size() {
-        let s = Snow::new(1920, 1080, 50, 1000, 3);
+        let s = Snow::new(1920, 1080, 50, Shape::Flakes, 1000, 3);
         let largest = MAX_FLAKE_SIZE * s.scale();
         assert!(*s.sprites.sizes.last().unwrap() as f32 >= largest);
         let per_frame = s.sprites.sizes.len();
@@ -536,7 +608,7 @@ mod draw_tests {
     #[test]
     fn redraw_erases_and_reports_both() {
         let (w, h) = (640u32, 400u32);
-        let mut s = Snow::new(w, h, 30, 1000, 9);
+        let mut s = Snow::new(w, h, 30, Shape::Flakes, 1000, 9);
         let mut px = vec![0u8; (w * h * 4) as usize];
         s.step(16.0, None);
         let mut damage = Vec::new();

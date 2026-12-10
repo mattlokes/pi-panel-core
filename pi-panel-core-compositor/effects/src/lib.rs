@@ -136,11 +136,18 @@ impl Engine {
             self.snow = None;
         } else if let Some(s) = self.snow.as_mut() {
             s.set_intensity(snow_cfg.intensity);
+            s.set_shape(snow_cfg.shape);
             s.set_max_flakes(max_flakes);
         } else {
             let seed = self.next_seed();
-            self.snow =
-                Some(Snow::new(self.width, self.height, snow_cfg.intensity, max_flakes, seed));
+            self.snow = Some(Snow::new(
+                self.width,
+                self.height,
+                snow_cfg.intensity,
+                snow_cfg.shape,
+                max_flakes,
+                seed,
+            ));
         }
 
         // Frost eases in and out (index.tsx commitFrost): growing from

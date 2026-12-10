@@ -22,6 +22,8 @@ pub struct Snow {
     pub enabled: bool,
     /// 10-100.  Above 50 the wind gusts and the snow turns to a storm.
     pub intensity: u32,
+    /// DeckScapes' flakes, or plain round dots.
+    pub shape: Shape,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -46,6 +48,7 @@ macro_rules! names {
     };
 }
 
+names!(Shape { Flakes = "flakes", Dots = "dots" });
 names!(Bulb { Incandescent = "incandescent", C9 = "c9", Led = "led", Fairy = "fairy" });
 names!(Style { Scalloped = "scalloped", Roof = "roof", Natural = "natural" });
 names!(Palette { Multi = "multi", Warm = "warm", RedGreen = "redgreen", Ice = "ice" });
@@ -90,7 +93,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Config {
-            snow: Snow { enabled: false, intensity: 50 },
+            snow: Snow { enabled: false, intensity: 50, shape: Shape::Flakes },
             frost: Frost { enabled: false, intensity: 40 },
             lights: Lights {
                 enabled: false,
@@ -145,10 +148,17 @@ fn exact_keys(o: &Obj, keys: &[&str]) -> bool {
 
 fn parse_snow(v: &Value) -> Option<Snow> {
     let o = object(v)?;
-    exact_keys(o, &["enabled", "intensity"]).then_some(())?;
+    // shape came later: callers that don't send it get flakes.
+    let shape = match o.get("shape") {
+        None | Some(Value::Null) => Shape::Flakes,
+        Some(_) => get_name(o, "shape", Shape::parse)?,
+    };
+    let keys = if o.contains_key("shape") { &["enabled", "intensity", "shape"][..] } else { &["enabled", "intensity"][..] };
+    exact_keys(o, keys).then_some(())?;
     Some(Snow {
         enabled: get_bool(o, "enabled")?,
         intensity: get_int(o, "intensity", INTENSITY_MIN, INTENSITY_MAX)?,
+        shape,
     })
 }
 
@@ -216,7 +226,11 @@ impl Config {
     pub fn to_json(&self) -> Value {
         let l = &self.lights;
         json!({
-            "snow": { "enabled": self.snow.enabled, "intensity": self.snow.intensity },
+            "snow": {
+                "enabled": self.snow.enabled,
+                "intensity": self.snow.intensity,
+                "shape": self.snow.shape.name(),
+            },
             "frost": { "enabled": self.frost.enabled, "intensity": self.frost.intensity },
             "lights": {
                 "enabled": l.enabled,
@@ -267,6 +281,7 @@ mod tests {
         assert_eq!(bad(json!({"snow": {"enabled": true, "intensity": 5}})), "snow");
         assert_eq!(bad(json!({"snow": {"enabled": true}})), "snow");
         assert_eq!(bad(json!({"snow": {"enabled": true, "intensity": 50, "x": 1}})), "snow");
+        assert_eq!(bad(json!({"snow": {"enabled": true, "intensity": 50, "shape": "stars"}})), "snow");
         assert_eq!(bad(json!({"frost": {"enabled": 1, "intensity": 50}})), "frost");
         assert_eq!(bad(json!({"max_fps": 50.5})), "max_fps");
         assert_eq!(bad(json!({"max_flakes": -1})), "max_flakes");
@@ -276,6 +291,15 @@ mod tests {
         assert_eq!(bad(json!({ "lights": l })), "lights");
         // Nothing changes on an error.
         assert_eq!(c, Config::default());
+    }
+
+    #[test]
+    fn shape_defaults_to_flakes() {
+        let c = Config::default();
+        let n = c.merged(&json!({"snow": {"enabled": true, "intensity": 50}})).unwrap();
+        assert_eq!(n.snow.shape, Shape::Flakes);
+        let n = c.merged(&json!({"snow": {"enabled": true, "intensity": 50, "shape": "dots"}})).unwrap();
+        assert_eq!(n.snow.shape, Shape::Dots);
     }
 
     #[test]

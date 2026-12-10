@@ -48,6 +48,7 @@ size = 150                     # text height in px; 0 = automatic
 # [effects.snow]
 # enabled = true
 # intensity = 50                 # 10-100; above 50 the wind gusts into a storm
+# shape = "flakes"               # DeckScapes' flakes, or "dots": plain round ones
 #
 # [effects.frost]                # ice growing in from the screen's edges
 # enabled = false
