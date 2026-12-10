@@ -391,6 +391,10 @@ def _effects_params(parts: list[str], payload: str) -> dict[str, Any]:
     if kind is None:
         raise ValueError(f"unknown command effects/{'/'.join(parts)}")
     part, field = parts
+    if kind == "preset":
+        preset = payload.strip()
+        # "custom" is a state, not a preset: choosing it changes nothing.
+        return {part: {}} if preset == "custom" else {part: {field: preset}}
     if kind == "on":
         value: Any = _on(payload)
     elif kind == "int":

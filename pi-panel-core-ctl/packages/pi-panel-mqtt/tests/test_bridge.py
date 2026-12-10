@@ -45,6 +45,10 @@ def state(**kw: Any) -> dict[str, Any]:
             "compositor_online": True,
             "clock": {"enabled": False, "format": "%H:%M", "position": "bottom_right", "size": 0},
             "effects": {"snow": {"enabled": False, "intensity": 50, "shape": "flakes"},
+                        "frost": {"enabled": False, "intensity": 40},
+                        "lights": {"enabled": False, "bulb": "c9", "style": "scalloped",
+                                   "palette": "multi", "sequence": "fade", "speed": "normal",
+                                   "brightness": 100, "preset": "vintage"},
                         "bank": {"enabled": False, "max_height": 6}}} | kw
 
 
@@ -273,6 +277,13 @@ async def test_ctl_going_away_marks_it_offline(rig):
     ("effects/snow/intensity", "70.0", ("SetEffects", {"snow": {"intensity": 70}})),
     ("effects/snow/shape", "dots", ("SetEffects", {"snow": {"shape": "dots"}})),
     ("effects/bank/enabled", "OFF", ("SetEffects", {"bank": {"enabled": False}})),
+    ("effects/frost/enabled", "ON", ("SetEffects", {"frost": {"enabled": True}})),
+    ("effects/frost/intensity", "55.0", ("SetEffects", {"frost": {"intensity": 55}})),
+    ("effects/lights/enabled", "ON", ("SetEffects", {"lights": {"enabled": True}})),
+    ("effects/lights/preset", "magic", ("SetEffects", {"lights": {"preset": "magic"}})),
+    ("effects/lights/preset", "custom", ("SetEffects", {"lights": {}})),
+    ("effects/lights/sequence", "twinkle", ("SetEffects", {"lights": {"sequence": "twinkle"}})),
+    ("effects/lights/brightness", "60", ("SetEffects", {"lights": {"brightness": 60}})),
     ("effects", '{"snow": {"enabled": true, "intensity": 30}}',
      ("SetEffects", {"snow": {"enabled": True, "intensity": 30}})),
 ])
@@ -489,9 +500,27 @@ async def test_bad_effects_commands(rig):
     before = len(ctl.calls)
     for path, payload in (("effects/snow/intensity", b"lots"), ("effects/snow/intensity", b"4.5"),
                           ("effects/snow/enabled", b"maybe"), ("effects/snow/colour", b"red"),
-                          ("effects/frost/enabled", b"ON"), ("effects", b"snow"),
+                          ("effects/frost/colour", b"blue"), ("effects/lights/brightness", b"dim"),
+                          ("effects/lights", b"ON"), ("effects", b"snow"),
                           ("effects", b'{"rain": {}}')):
         await bridge.handle(f"pi-panel/jazz/command/{path}", payload)
         result = json.loads(client.last("pi-panel/jazz/command/result"))
         assert result["ok"] is False and result["detail"]["error"] == "invalid", (path, payload)
     assert len(ctl.calls) == before
+
+
+async def test_frost_and_lights_entities(rig):
+    bridge, ctl, client, _ = rig
+    assert discovery_config(client, "/effects_frost/config")["command_topic"].endswith(
+        "/effects/frost/enabled")
+    assert discovery_config(client, "/effects_frost_intensity/config")["max"] == 100
+    lights = discovery_config(client, "/effects_lights/config")
+    assert "value_json.effects.lights.enabled" in lights["value_template"]
+    preset = discovery_config(client, "/effects_lights_preset/config")
+    assert preset["options"] == ["vintage", "wonderland", "magic", "custom"]
+    assert "default('custom')" in preset["value_template"]
+    bulb = discovery_config(client, "/effects_lights_bulb/config")
+    assert bulb["entity_category"] == "config" and "fairy" in bulb["options"]
+    sequence = discovery_config(client, "/effects_lights_sequence/config")
+    assert sequence["options"][-1] == "twinkle"
+    assert discovery_config(client, "/effects_lights_brightness/config")["unit_of_measurement"] == "%"

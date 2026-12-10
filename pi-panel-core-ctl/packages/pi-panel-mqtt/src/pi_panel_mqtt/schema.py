@@ -32,6 +32,16 @@ broker reconnect):
     command/effects/snow/intensity  10-100
     command/effects/snow/shape      flakes, dots
     command/effects/bank/enabled    ON / OFF (the snow bank)
+    command/effects/frost/enabled   ON / OFF
+    command/effects/frost/intensity 10-100
+    command/effects/lights/enabled  ON / OFF
+    command/effects/lights/preset   vintage, wonderland, magic (custom: no change)
+    command/effects/lights/bulb     incandescent, c9, led, fairy
+    command/effects/lights/style    scalloped, roof, natural
+    command/effects/lights/palette  multi, warm, redgreen, ice
+    command/effects/lights/sequence steady, alternating, fade, chase, breathing, twinkle
+    command/effects/lights/speed    normal, fast
+    command/effects/lights/brightness 10-100
 
 The clock overlay's and the effects' settings are part of the state topic
 (`clock`, `effects`).
@@ -53,11 +63,24 @@ OFF = "OFF"
 CLOCK_POSITIONS = ("top_left", "top_right", "bottom_left", "bottom_right", "center")
 CLOCK_KEYS = ("enabled", "format", "position", "size")
 SNOW_SHAPES = ("flakes", "dots")
+# The lights' choices (ctl checks them too). "custom" is what ctl reports
+# once a field changed without a preset; as a command it changes nothing.
+LIGHT_PRESETS = ("vintage", "wonderland", "magic", "custom")
+LIGHT_CHOICES = {
+    "bulb": ("incandescent", "c9", "led", "fairy"),
+    "style": ("scalloped", "roof", "natural"),
+    "palette": ("multi", "warm", "redgreen", "ice"),
+    "sequence": ("steady", "alternating", "fade", "chase", "breathing", "twinkle"),
+    "speed": ("normal", "fast"),
+}
 EFFECTS_KEYS = ("snow", "frost", "lights", "bank", "skip_slots", "max_fps", "max_flakes")
 # command/effects/<part>/<field>, and how its payload is read.
 EFFECT_FIELDS = {
     ("snow", "enabled"): "on", ("snow", "intensity"): "int", ("snow", "shape"): "text",
     ("bank", "enabled"): "on",
+    ("frost", "enabled"): "on", ("frost", "intensity"): "int",
+    ("lights", "enabled"): "on", ("lights", "preset"): "preset", ("lights", "brightness"): "int",
+    **{("lights", key): "text" for key in ("bulb", "style", "palette", "sequence", "speed")},
 }
 
 
