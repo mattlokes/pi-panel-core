@@ -18,8 +18,10 @@ pub mod canvas;
 pub mod config;
 pub mod frost;
 pub mod image;
+pub mod lights;
 pub mod rng;
 pub mod snow;
+pub mod worker;
 
 use std::ffi::{c_char, CStr, CString};
 
@@ -27,6 +29,7 @@ use canvas::{Canvas, Rect};
 use config::Config;
 use frost::Frost;
 use image::{Image, Node};
+use lights::Lights;
 use snow::Snow;
 
 /// Snow wants every frame it can get; nothing else does yet.
@@ -44,11 +47,16 @@ pub struct Engine {
     config: Config,
     snow: Option<Snow>,
     frost: Option<Frost>,
+    lights: Option<Lights>,
     /// Monotonic ns of the first tick: effect clocks count from there, so
     /// they stay small enough for f32 maths.
     epoch: Option<u64>,
     nodes: Vec<Node>,
+    /// This draw's exact rectangles, and the few large ones reported.
+    touched: Vec<Rect>,
     damage: Vec<Rect>,
+    /// Lights just switched off: their strip is to go from the canvas.
+    lights_gone: Option<Rect>,
 }
 
 impl Engine {
@@ -64,9 +72,12 @@ impl Engine {
             config: Config::default(),
             snow: None,
             frost: None,
+            lights: None,
             epoch: None,
             nodes: Vec::new(),
+            touched: Vec::new(),
             damage: Vec::new(),
+            lights_gone: None,
         }
     }
 
@@ -144,6 +155,17 @@ impl Engine {
             (false, Some(f)) => f.set_target(0.0, frost::MELT_MS),
             (false, None) => {}
         }
+
+        let lights_cfg = self.config.lights.clone();
+        match (lights_cfg.enabled, self.lights.as_mut()) {
+            (true, Some(l)) => l.set(&lights_cfg),
+            (true, None) => self.lights = Some(Lights::new(self.width, &lights_cfg, self.threaded)),
+            (false, Some(l)) => {
+                self.lights_gone = l.area();
+                self.lights = None;
+            }
+            (false, None) => {}
+        }
         Ok(())
     }
 
@@ -176,6 +198,11 @@ impl Engine {
                 self.frost = None;
             }
         }
+        if let Some(l) = self.lights.as_mut() {
+            if let Some(ms) = l.tick(time) {
+                want(ms);
+            }
+        }
 
         self.rebuild_nodes();
         let period = 1000.0 / self.fps();
@@ -201,7 +228,7 @@ impl Engine {
 
     /// Does anything draw on the canvas?
     pub fn canvas_enabled(&self) -> bool {
-        self.snow.is_some()
+        self.snow.is_some() || self.lights.is_some()
     }
 
     pub fn canvas_size(&self) -> (u32, u32) {
@@ -210,13 +237,34 @@ impl Engine {
 
     /// Draw this tick's canvas.  `pixels` is the engine's width x height
     /// with `stride` bytes per row, holding what the last call drew, or all
-    /// zero when `fresh`.  Returns the rectangles that changed.
+    /// zero when `fresh`.  Returns the rectangles that changed, merged into
+    /// a few large ones (canvas::coalesce).
     pub fn draw_canvas(&mut self, pixels: &mut [u8], stride: usize, fresh: bool) -> &[Rect] {
-        self.damage.clear();
-        let mut canvas = Canvas { pixels, width: self.width, height: self.height, stride };
-        if let Some(s) = self.snow.as_mut() {
-            s.draw(&mut canvas, fresh, &mut self.damage);
+        self.touched.clear();
+        // The lights first: they are the background the snow erases to.
+        let mut restore = Vec::new();
+        restore.extend(self.lights_gone.take());
+        if let Some(l) = self.lights.as_mut() {
+            l.take_dirty(&mut restore);
+            if fresh {
+                restore.extend(l.area());
+            }
         }
+        let background = self.lights.as_ref().and_then(|l| l.plane());
+        let mut canvas =
+            Canvas { pixels, width: self.width, height: self.height, stride, background };
+        for r in restore {
+            let r = canvas.clear(r);
+            if !r.is_empty() {
+                self.touched.push(r);
+            }
+        }
+        if let Some(s) = self.snow.as_mut() {
+            // Flakes on a restored part were wiped with it: all are drawn
+            // again anyway.
+            s.draw(&mut canvas, fresh, &mut self.touched);
+        }
+        canvas::coalesce(&self.touched, self.width, self.height, 0.5, &mut self.damage);
         &self.damage
     }
 

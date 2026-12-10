@@ -42,20 +42,39 @@ pub struct Canvas<'a> {
     pub width: u32,
     pub height: u32,
     pub stride: usize,
+    /// What lies under the moving things, from the top-left corner
+    /// (premultiplied RGBA): the lights.  Transparent beyond it.
+    pub background: Option<&'a tiny_skia::Pixmap>,
 }
 
 impl Canvas<'_> {
-    /// Make a rectangle transparent.  Returns the part that was on the
-    /// canvas.
+    /// Put a rectangle back to the background.  Returns the part that was
+    /// on the canvas.
     pub fn clear(&mut self, r: Rect) -> Rect {
         let r = r.clip(self.width, self.height);
         if r.is_empty() {
             return r;
         }
         let row = r.width as usize * 4;
+        let (bg, bg_w, bg_h) = match self.background {
+            Some(b) => (b.data(), b.width() as i32, b.height() as i32),
+            None => (&[][..], 0, 0),
+        };
         for y in r.y..r.y + r.height {
             let o = y as usize * self.stride + r.x as usize * 4;
-            self.pixels[o..o + row].fill(0);
+            let dst = &mut self.pixels[o..o + row];
+            // The background's part of this row (it may end before r does).
+            let n = if y < bg_h { (bg_w - r.x).clamp(0, r.width) as usize } else { 0 };
+            if n > 0 {
+                let s = ((y * bg_w + r.x) * 4) as usize;
+                for (d, px) in dst[..n * 4].chunks_exact_mut(4).zip(bg[s..s + n * 4].chunks_exact(4)) {
+                    d[0] = px[2];
+                    d[1] = px[1];
+                    d[2] = px[0];
+                    d[3] = px[3];
+                }
+            }
+            dst[n * 4..].fill(0);
         }
         r
     }
@@ -109,7 +128,7 @@ mod tests {
     fn blit_clips_and_composites() {
         let mut buf = vec![0u8; 10 * 10 * 4];
         let img = solid(4, 4, [200, 100, 50, 255]);
-        let r = Canvas { pixels: &mut buf, width: 10, height: 10, stride: 40 }.blit(&img, -2, 8, 1.0);
+        let r = Canvas { pixels: &mut buf, width: 10, height: 10, stride: 40, background: None }.blit(&img, -2, 8, 1.0);
         assert_eq!(r, Rect { x: 0, y: 8, width: 2, height: 2 });
         assert_eq!(&buf[(9 * 10 + 1) * 4..(9 * 10 + 2) * 4], &[200, 100, 50, 255]);
         assert_eq!(&buf[(7 * 10) * 4..(7 * 10 + 1) * 4], &[0, 0, 0, 0]);
@@ -118,7 +137,7 @@ mod tests {
     #[test]
     fn half_opacity_over_opaque() {
         let mut buf = [0, 0, 255, 255].repeat(4); // opaque red, 2x2
-        Canvas { pixels: &mut buf, width: 2, height: 2, stride: 8 }
+        Canvas { pixels: &mut buf, width: 2, height: 2, stride: 8, background: None }
             .blit(&solid(1, 1, [255, 255, 255, 255]), 0, 0, 0.5);
         // half white over red: B and G ~128, R and A 255
         assert!((buf[0] as i32 - 128).abs() <= 1, "{:?}", &buf[..4]);
@@ -130,10 +149,126 @@ mod tests {
     #[test]
     fn clear_clips() {
         let mut buf = vec![9u8; 4 * 4 * 4];
-        let mut c = Canvas { pixels: &mut buf, width: 4, height: 4, stride: 16 };
+        let mut c = Canvas { pixels: &mut buf, width: 4, height: 4, stride: 16, background: None };
         assert_eq!(c.clear(Rect { x: 3, y: 3, width: 5, height: 5 }), Rect { x: 3, y: 3, width: 1, height: 1 });
         assert!(c.clear(Rect { x: 9, y: 0, width: 2, height: 2 }).is_empty());
         assert_eq!(&buf[60..64], &[0, 0, 0, 0]);
         assert_eq!(buf[56], 9);
+    }
+
+    #[test]
+    fn clear_restores_the_background() {
+        // A 3x1 red background (RGBA) over a 4x2 canvas.
+        let mut bg = tiny_skia::Pixmap::new(3, 1).unwrap();
+        bg.fill(tiny_skia::Color::from_rgba8(255, 0, 0, 255));
+        let mut buf = vec![7u8; 4 * 2 * 4];
+        let mut c = Canvas { pixels: &mut buf, width: 4, height: 2, stride: 16, background: Some(&bg) };
+        c.clear(Rect { x: 1, y: 0, width: 3, height: 2 });
+        assert_eq!(&buf[4..8], &[0, 0, 255, 255], "BGRA red");
+        assert_eq!(&buf[12..16], &[0, 0, 0, 0], "past the background");
+        assert_eq!(&buf[20..24], &[0, 0, 0, 0], "below it");
+        assert_eq!(&buf[0..4], &[7, 7, 7, 7], "outside the rectangle");
+    }
+}
+
+/// Damage cells, in pixels.  A damage rectangle costs the renderer per layer
+/// it crosses (pixman composites each rectangle separately; the GPU renderer
+/// draws each scissored), so hundreds of flake-sized rectangles cost more
+/// than repainting larger areas once.
+pub const CELL: i32 = 64;
+
+/// Merge `rects` into few large ones: the 64px cells they touch, joined
+/// into runs along each row, and runs that line up across rows into one.
+/// When that covers more than `full_share` of the canvas, the whole canvas
+/// is cheaper.
+pub fn coalesce(rects: &[Rect], width: u32, height: u32, full_share: f32, out: &mut Vec<Rect>) {
+    out.clear();
+    if rects.is_empty() {
+        return;
+    }
+    let (w, h) = (width as i32, height as i32);
+    let cols = (w + CELL - 1) / CELL;
+    let rows = (h + CELL - 1) / CELL;
+    let mut dirty = vec![false; (cols * rows) as usize];
+    for r in rects {
+        let r = r.clip(width, height);
+        if r.is_empty() {
+            continue;
+        }
+        for cy in r.y / CELL..=(r.y + r.height - 1) / CELL {
+            for cx in r.x / CELL..=(r.x + r.width - 1) / CELL {
+                dirty[(cy * cols + cx) as usize] = true;
+            }
+        }
+    }
+    let area: i64 = dirty.iter().filter(|&&d| d).count() as i64 * (CELL * CELL) as i64;
+    if area as f32 > full_share * (w as i64 * h as i64) as f32 {
+        out.push(Rect { x: 0, y: 0, width: w, height: h });
+        return;
+    }
+    // Runs that are still open below: (first col, end col, index in out).
+    let mut open: Vec<(i32, i32, usize)> = Vec::new();
+    for cy in 0..rows {
+        let mut row_runs = Vec::new();
+        let mut cx = 0;
+        while cx < cols {
+            if !dirty[(cy * cols + cx) as usize] {
+                cx += 1;
+                continue;
+            }
+            let c0 = cx;
+            while cx < cols && dirty[(cy * cols + cx) as usize] {
+                cx += 1;
+            }
+            row_runs.push((c0, cx));
+        }
+        let mut next_open = Vec::with_capacity(row_runs.len());
+        for (c0, c1) in row_runs {
+            match open.iter().find(|o| o.0 == c0 && o.1 == c1) {
+                Some(&(_, _, i)) => {
+                    out[i].height += CELL;
+                    next_open.push((c0, c1, i));
+                }
+                None => {
+                    out.push(Rect { x: c0 * CELL, y: cy * CELL, width: (c1 - c0) * CELL, height: CELL });
+                    next_open.push((c0, c1, out.len() - 1));
+                }
+            }
+        }
+        open = next_open;
+    }
+    for r in out.iter_mut() {
+        *r = r.clip(width, height);
+    }
+}
+
+#[cfg(test)]
+mod coalesce_tests {
+    use super::*;
+
+    fn r(x: i32, y: i32, w: i32, h: i32) -> Rect {
+        Rect { x, y, width: w, height: h }
+    }
+
+    #[test]
+    fn joins_cells_runs_and_rows() {
+        let mut out = Vec::new();
+        // Two flakes in neighbouring cells of one row, one a row below in
+        // the same columns: one rectangle two cells wide, two high.
+        coalesce(&[r(10, 10, 8, 8), r(70, 20, 8, 8), r(5, 70, 100, 8)], 640, 400, 0.9, &mut out);
+        assert_eq!(out, vec![r(0, 0, 128, 128)]);
+        // Apart: separate rectangles, clipped to the canvas.
+        coalesce(&[r(0, 0, 4, 4), r(630, 390, 20, 20)], 640, 400, 0.9, &mut out);
+        assert_eq!(out, vec![r(0, 0, 64, 64), r(576, 384, 64, 16)]);
+    }
+
+    #[test]
+    fn whole_canvas_past_the_share() {
+        let mut out = Vec::new();
+        let many: Vec<Rect> = (0..100).map(|i| r((i * 37) % 600, (i * 53) % 380, 10, 10)).collect();
+        coalesce(&many, 640, 400, 0.3, &mut out);
+        assert_eq!(out, vec![r(0, 0, 640, 400)]);
+        coalesce(&[], 640, 400, 0.3, &mut out);
+        assert!(out.is_empty());
     }
 }

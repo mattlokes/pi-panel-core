@@ -15,12 +15,9 @@
 //! screen is no node at all.
 //!
 //! A frame takes tens of milliseconds on a Pi 4, too long for the
-//! compositor's one thread, so the compositor's engine paints on a worker
-//! thread (Painter) and picks up finished frames on later ticks.  Tests and
-//! effects-preview paint in line, so their frames are exact.
+//! compositor's one thread, so the Painter runs on a worker (worker.rs).
 
 use std::collections::HashMap;
-use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 
 use tiny_skia::{
     Color, FillRule, GradientStop, LineCap, Paint, PathBuilder, Pixmap, PixmapPaint, Point,
@@ -28,6 +25,7 @@ use tiny_skia::{
 };
 
 use crate::image::{Image, Node};
+use crate::worker::Worker;
 
 /// The original's drawing space is 640 units wide.
 const UNITS_W: f32 = 640.0;
@@ -163,7 +161,7 @@ struct Frame {
     nodes: Vec<Node>,
 }
 
-/// Paints frames.  Lives on the worker thread, or in the Frost itself.
+/// Paints frames, on the worker.
 struct Painter {
     out_w: u32,
     out_h: u32,
@@ -171,11 +169,6 @@ struct Painter {
     scale: f32,
     height: f32,
     sprites: HashMap<u64, Sprite>,
-}
-
-enum Painting {
-    Inline(Painter),
-    Worker { jobs: Sender<Job>, frames: Receiver<Frame>, busy: bool },
 }
 
 pub struct Frost {
@@ -190,7 +183,7 @@ pub struct Frost {
     last_draw: f64,
     /// The job the shown (or coming) frame is drawn from.
     asked: Option<Job>,
-    painter: Painting,
+    painter: Worker<Job, Frame>,
     images: Vec<Image>,
     nodes: Vec<Node>,
 }
@@ -199,30 +192,7 @@ impl Frost {
     /// `threaded`: paint on a worker thread (the compositor) rather than in
     /// tick (tests, previews).
     pub fn new(out_w: u32, out_h: u32, threaded: bool) -> Frost {
-        let painter = Painter::new(out_w, out_h);
-        let painter = if threaded {
-            let (jobs, job_rx) = channel::<Job>();
-            let (frame_tx, frames) = channel::<Frame>();
-            std::thread::Builder::new()
-                .name("ppfx-frost".into())
-                .spawn(move || {
-                    let mut p = painter;
-                    // Ends when the Frost (the sender) is dropped.
-                    while let Ok(mut job) = job_rx.recv() {
-                        // Only the latest job matters.
-                        while let Ok(next) = job_rx.try_recv() {
-                            job = next;
-                        }
-                        if frame_tx.send(p.paint(job)).is_err() {
-                            break;
-                        }
-                    }
-                })
-                .expect("frost thread");
-            Painting::Worker { jobs, frames, busy: false }
-        } else {
-            Painting::Inline(painter)
-        };
+        let mut painter = Painter::new(out_w, out_h);
         Frost {
             current: 0.0,
             target: 0.0,
@@ -233,7 +203,7 @@ impl Frost {
             moving: false,
             last_draw: f64::NEG_INFINITY,
             asked: None,
-            painter,
+            painter: Worker::new("ppfx-frost", threaded, move |job| painter.paint(job)),
             images: Vec::new(),
             nodes: Vec::new(),
         }
@@ -245,11 +215,7 @@ impl Frost {
 
     /// Gone: melted to nothing, still, and its last frame in.
     pub fn finished(&self) -> bool {
-        !self.moving && self.target <= 0.0 && !self.busy()
-    }
-
-    fn busy(&self) -> bool {
-        matches!(self.painter, Painting::Worker { busy: true, .. })
+        !self.moving && self.target <= 0.0 && !self.painter.busy()
     }
 
     fn job(&self, animated: bool) -> Job {
@@ -262,50 +228,26 @@ impl Frost {
         }
     }
 
-    /// Ask for the current state to be painted.  Inline painters paint at
-    /// once; a busy worker is not asked again until it delivers.
+    /// Ask for the current state to be painted.  False while the worker is
+    /// still busy with the last frame.
     fn redraw(&mut self, animated: bool) -> bool {
         let job = self.job(animated);
         if self.asked == Some(job) {
             return true;
         }
-        match &mut self.painter {
-            Painting::Inline(p) => {
-                let frame = p.paint(job);
-                self.images = frame.images;
-                self.nodes = frame.nodes;
-            }
-            Painting::Worker { jobs, busy, .. } => {
-                if *busy {
-                    return false;
-                }
-                if jobs.send(job).is_err() {
-                    return false;
-                }
-                *busy = true;
-            }
+        if !self.painter.submit(job) {
+            return false;
         }
         self.asked = Some(job);
+        self.collect();  // painted already, when inline
         true
     }
 
     /// Take a frame the worker finished.
     fn collect(&mut self) {
-        if let Painting::Worker { frames, busy, .. } = &mut self.painter {
-            loop {
-                match frames.try_recv() {
-                    Ok(frame) => {
-                        self.images = frame.images;
-                        self.nodes = frame.nodes;
-                        *busy = false;
-                    }
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        *busy = false;
-                        break;
-                    }
-                }
-            }
+        if let Some(frame) = self.painter.poll() {
+            self.images = frame.images;
+            self.nodes = frame.nodes;
         }
     }
 
@@ -344,7 +286,7 @@ impl Frost {
             if self.asked != Some(self.job(false)) {
                 self.redraw(false);
             }
-            return self.busy().then_some(FRAME_MS);
+            return self.painter.busy().then_some(FRAME_MS);
         }
         let started = *self.started.get_or_insert(now);
         let progress = ((now - started) / self.duration.max(1.0)).clamp(0.0, 1.0) as f32;
@@ -356,7 +298,7 @@ impl Frost {
             self.current = self.target;
             self.moving = false;
             self.redraw(false);
-            return self.busy().then_some(FRAME_MS);
+            return self.painter.busy().then_some(FRAME_MS);
         }
         if now - self.last_draw >= FRAME_MS - 1.0 && self.redraw(true) {
             self.last_draw = now;
@@ -621,7 +563,7 @@ mod tests {
             wants = f.tick(t);
             assert!(t < 30_000.0, "never settles");
         }
-        assert!(!f.busy());
+        assert!(!f.painter.busy());
         assert_eq!(f.nodes.len(), 4);
         assert_eq!(f.asked, Some(f.job(false)));
     }

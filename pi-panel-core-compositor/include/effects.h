@@ -74,6 +74,8 @@ struct effects_state {
     /* Ticks counted for the --debug log */
     uint64_t                stat_since;
     uint32_t                stat_ticks;
+    uint32_t                stat_frames;  /* frame events, ours or not */
+    uint64_t                stat_damage;  /* pixels, summed over the ticks */
 
     /* The primary output's last presentation, to place ticks on vblanks */
     struct wlr_output      *output;

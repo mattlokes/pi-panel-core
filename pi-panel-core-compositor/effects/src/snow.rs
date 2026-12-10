@@ -536,7 +536,7 @@ mod draw_tests {
         s.step(16.0, None);
         let mut damage = Vec::new();
         {
-            let mut c = Canvas { pixels: &mut px, width: w, height: h, stride: w as usize * 4 };
+            let mut c = Canvas { pixels: &mut px, width: w, height: h, stride: w as usize * 4, background: None };
             s.draw(&mut c, true, &mut damage);
         }
         let first = damage.clone();
@@ -548,7 +548,7 @@ mod draw_tests {
         }
         damage.clear();
         {
-            let mut c = Canvas { pixels: &mut px, width: w, height: h, stride: w as usize * 4 };
+            let mut c = Canvas { pixels: &mut px, width: w, height: h, stride: w as usize * 4, background: None };
             s.draw(&mut c, false, &mut damage);
         }
         // Every old rectangle is reported again (erased) before the new ones.

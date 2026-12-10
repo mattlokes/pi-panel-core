@@ -160,7 +160,8 @@ static void apply_nodes(struct effects_state *es) {
             wlr_scene_buffer_set_buffer(en->sb, buf);
             en->buf = buf;
         }
-        if (!buf) {
+        if (!buf || pn->opacity <= 0.0f) {
+            /* A light that's off keeps its node, just hidden. */
             wlr_scene_node_set_enabled(&en->sb->node, false);
             continue;
         }
@@ -362,6 +363,9 @@ static void kick(struct effects_state *es) {
 }
 
 void effects_frame(struct effects_state *es, struct wlr_output *output) {
+    if (output == es->output) {
+        es->stat_frames++;
+    }
     if (output != es->output || es->paused || !es->tick_at) {
         return;
     }
@@ -381,14 +385,30 @@ void effects_frame(struct effects_state *es, struct wlr_output *output) {
     plan(es, due);
 
     es->stat_ticks++;
+    struct wlr_scene_output *so =
+        wlr_scene_get_scene_output(es->server->scene, es->output);
+    if (so) {
+        /* What this commit will redraw: ours and anyone else's damage. */
+        pixman_region32_t *d = &so->damage_ring.current;
+        int nr = 0;
+        const pixman_box32_t *b = pixman_region32_rectangles(d, &nr);
+        for (int i = 0; i < nr; i++) {
+            es->stat_damage += (uint64_t)(b[i].x2 - b[i].x1) * (uint64_t)(b[i].y2 - b[i].y1);
+        }
+    }
     if (!es->stat_since) {
         es->stat_since = now;
     } else if (now - es->stat_since >= 10000000000ull) {
-        wlr_log(WLR_DEBUG, "Effects: %.1f ticks/s, %zu nodes, refresh %.2f Hz",
-            es->stat_ticks * 1e9 / (double)(now - es->stat_since), es->n_nodes,
+        wlr_log(WLR_DEBUG, "Effects: %.1f ticks/s, %.1f frames/s, %zu nodes, "
+            "%.0f damaged px/tick, refresh %.2f Hz",
+            es->stat_ticks * 1e9 / (double)(now - es->stat_since),
+            es->stat_frames * 1e9 / (double)(now - es->stat_since), es->n_nodes,
+            es->stat_ticks ? (double)es->stat_damage / es->stat_ticks : 0.0,
             es->refresh_ns ? 1e9 / (double)es->refresh_ns : 0.0);
         es->stat_since = now;
         es->stat_ticks = 0;
+        es->stat_frames = 0;
+        es->stat_damage = 0;
     }
 }
 
