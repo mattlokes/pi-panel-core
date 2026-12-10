@@ -38,6 +38,35 @@ format = "%H:%M"               # strftime(3)
 position = "bottom_left"       # top_left, top_right, bottom_left, bottom_right, center
 size = 150                     # text height in px; 0 = automatic
 
+# The compositor's overlay effects (after DeckScapes), drawn above every app,
+# below the clock. All are off unless enabled here. Uncomment to try them.
+# [effects]
+# skip_slots = ["webrtc-client"] # apps that hide every effect while they show (video)
+# max_fps = 0                    # updates per second at most; 0 = automatic
+# max_flakes = 0                 # snowflakes at most; 0 = automatic (500, or 200 on a Pi 4)
+#
+# [effects.snow]
+# enabled = true
+# intensity = 50                 # 10-100; above 50 the wind gusts into a storm
+#
+# [effects.frost]                # ice growing in from the screen's edges
+# enabled = false
+# intensity = 40                 # 10-100
+#
+# [effects.lights]               # a string of Christmas lights along the top
+# enabled = true
+# preset = "vintage"             # vintage, wonderland or magic: fills in what's left out
+# bulb = "c9"                    # incandescent, c9, led, fairy
+# style = "scalloped"            # scalloped, roof, natural
+# palette = "multi"              # multi, warm, redgreen, ice
+# sequence = "fade"              # steady, alternating, fade, chase, breathing, twinkle
+# speed = "normal"               # normal, fast
+# brightness = 100               # 10-100
+#
+# [effects.bank]                 # snow piling up along the bottom while it snows
+# enabled = false
+# max_height = 6                 # percent of the screen's height, 1-25
+
 # The MQTT / Home Assistant bridge. ctl runs pi-panel-mqtt.service while this
 # table exists with enabled = true, and restarts it when the table changes.
 # Leave the table out for no bridge.

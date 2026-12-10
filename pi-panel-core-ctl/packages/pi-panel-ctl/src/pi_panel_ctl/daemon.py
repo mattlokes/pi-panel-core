@@ -40,7 +40,7 @@ from . import configdir, paths
 from .compositor import CompositorLink
 from .config import CtlConfig, resolve_path
 from .engine import Clock, Engine, SystemClock
-from .model import ClockSettings, Rotation, RotationEntry, Schedule, ValidationError
+from .model import ClockSettings, EffectsSettings, Rotation, RotationEntry, Schedule, ValidationError
 from .packages import Package, load_registries
 from .units import SystemdUnits, UnitError, Units
 
@@ -97,6 +97,7 @@ class Ctl:
         self._visible: dict[str, bool] = {}          # last SetVisible sent per app
         self._interfaces: dict[str, list[str]] = {}  # app -> interfaces from GetInfo
         self._clock_refused: dict[str, Any] | None = None  # not resent until it changes
+        self._effects_refused: dict[str, Any] | None = None
         self._mqtt_applied: dict[str, Any] | None = None   # [mqtt] the bridge was started with
         self._was_online = False   # the compositor, as of the last pass
         self._check: asyncio.Task[list[configdir.Result]] | None = None  # CheckConfig in flight
@@ -136,6 +137,7 @@ class Ctl:
             log.warning("selected_rotation %r does not exist; keeping %r",
                         new.selected_rotation, self.engine.selected)
         self._clock_refused = None
+        self._effects_refused = None
         log.info("reloaded %s", self.config_path)
         await self.reconcile_packages()
         self.events.publish({"kind": "config_changed", "state": self.state_dict()})
@@ -246,6 +248,7 @@ class Ctl:
             "active_schedules": list(decision.active_schedules),
             "compositor_online": self.compositor.online,
             "clock": self.config.clock.to_dict(),
+            "effects": self.config.effects.to_dict(),
         }
 
     def apps_list(self) -> list[dict[str, Any]]:
@@ -312,8 +315,10 @@ class Ctl:
                     and not comp.transitioning):
                 await comp.switch(target, self.config.transition)
             await self._sync_clock()
+            await self._sync_effects()
         else:
             self._clock_refused = None   # a restarted compositor gets another try
+            self._effects_refused = None
 
         self._update_visibility()
         self._publish(decision)
@@ -327,6 +332,16 @@ class Ctl:
             return
         if await self.compositor.set_clock(want) is not None:
             self._clock_refused = want
+
+    async def _sync_effects(self) -> None:
+        """Make the compositor's overlay effects match panel.toml, as
+        _sync_clock does for the clock."""
+        want = self.config.effects.to_compositor()
+        have = self.compositor.effects
+        if have is None or have == want or want == self._effects_refused:
+            return
+        if await self.compositor.set_effects(want) is not None:
+            self._effects_refused = want
 
     def _update_visibility(self) -> None:
         comp = self.compositor
@@ -399,7 +414,7 @@ class Ctl:
         for name in ("GetState", "ListApps", "Show", "Release", "Next", "Previous", "SwitchTo",
                      "PauseRotation", "ResumeRotation", "GetRotations", "SetRotation",
                      "RemoveRotation", "SelectRotation", "GetSchedules", "SetSchedule",
-                     "RemoveSchedule", "SetClock", "EnablePackage", "RestartPackage",
+                     "RemoveSchedule", "SetClock", "SetEffects", "EnablePackage", "RestartPackage",
                      "Rescan", "Reload", "CheckConfig", "Subscribe"):
             iface.add_method(name, getattr(self, f"v_{name}"))
         return iface
@@ -537,6 +552,19 @@ class Ctl:
             log.info("clock overlay: %s", clock.to_dict())
             self.config_changed()
         return {"clock": clock.to_dict()}
+
+    async def v_SetEffects(self, call: Call) -> dict[str, Any]:
+        keys = ("snow", "frost", "lights", "bank", "skip_slots", "max_fps", "max_flakes")
+        changes = {k: call.parameters.get(k) for k in keys}
+        try:
+            effects = self.config.effects.merged(changes)
+        except ValidationError as exc:
+            raise _err("InvalidEffects", reason=str(exc))
+        if effects != self.config.effects:
+            self.config.effects = effects
+            log.info("effects: %s", effects.to_dict())
+            self.config_changed()
+        return {"effects": effects.to_dict()}
 
     async def v_EnablePackage(self, call: Call) -> None:
         name = call.param("name", str)

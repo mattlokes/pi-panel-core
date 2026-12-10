@@ -65,6 +65,70 @@ type Clock (
   size: int
 )
 
+# The compositor's overlay effects, after DeckScapes: falling snow, frost on
+# the screen's edges, Christmas lights along the top and a snow bank along
+# the bottom. ctl keeps them in panel.toml's [effects] and applies them
+# whenever the compositor (re)starts.
+type Snow (
+  enabled: bool,
+  # 10-100; above 50 the wind gusts and it turns into a storm
+  intensity: int
+)
+
+type Frost (
+  enabled: bool,
+  # 10-100
+  intensity: int
+)
+
+type Lights (
+  enabled: bool,
+  # vintage, wonderland or magic: set, it fills in the fields a change
+  # leaves out; null once a field is changed without one ("custom")
+  preset: ?(vintage, wonderland, magic),
+  bulb: (incandescent, c9, led, fairy),
+  style: (scalloped, roof, natural),
+  palette: (multi, warm, redgreen, ice),
+  sequence: (steady, alternating, fade, chase, breathing, twinkle),
+  speed: (normal, fast),
+  # 10-100
+  brightness: int
+)
+
+type Bank (
+  enabled: bool,
+  # how deep it gets, in percent of the screen's height: 1-25
+  max_height: int
+)
+
+type Effects (
+  snow: Snow,
+  frost: Frost,
+  lights: Lights,
+  bank: Bank,
+  # apps that hide every effect while they show (e.g. video)
+  skip_slots: []string,
+  # updates per second at most; 0 = automatic
+  max_fps: int,
+  # snowflakes at most; 0 = automatic
+  max_flakes: int
+)
+
+# A change to Effects: every field may be left out (kept as it is).
+type SnowChange (enabled: ?bool, intensity: ?int)
+type FrostChange (enabled: ?bool, intensity: ?int)
+type LightsChange (
+  enabled: ?bool,
+  preset: ?(vintage, wonderland, magic),
+  bulb: ?(incandescent, c9, led, fairy),
+  style: ?(scalloped, roof, natural),
+  palette: ?(multi, warm, redgreen, ice),
+  sequence: ?(steady, alternating, fade, chase, breathing, twinkle),
+  speed: ?(normal, fast),
+  brightness: ?int
+)
+type BankChange (enabled: ?bool, max_height: ?int)
+
 type Hold (
   token: string,
   app: string,
@@ -83,7 +147,8 @@ type State (
   holds: []Hold,
   active_schedules: []string,
   compositor_online: bool,
-  clock: Clock
+  clock: Clock,
+  effects: Effects
 )
 
 type Event (
@@ -135,6 +200,18 @@ method SetClock(
   size: ?int
 ) -> (clock: Clock)
 
+# Change the overlay effects. Omitted fields keep their values. Persisted in
+# panel.toml. max_fps is 0-240, max_flakes 0-1000.
+method SetEffects(
+  snow: ?SnowChange,
+  frost: ?FrostChange,
+  lights: ?LightsChange,
+  bank: ?BankChange,
+  skip_slots: ?[]string,
+  max_fps: ?int,
+  max_flakes: ?int
+) -> (effects: Effects)
+
 # Enable starts the package's unit (and registers an app's slot); disable
 # stops it. Persisted in panel.toml.
 method EnablePackage(name: string, enabled: bool) -> ()
@@ -171,5 +248,6 @@ error NoSuchHold (token: string)
 error InvalidRotation (rotation: string, reason: string)
 error InvalidSchedule (schedule: string, reason: string)
 error InvalidClock (reason: string)
+error InvalidEffects (reason: string)
 error InvalidConfig (message: string)
 error UnitFailed (unit: string, message: string)

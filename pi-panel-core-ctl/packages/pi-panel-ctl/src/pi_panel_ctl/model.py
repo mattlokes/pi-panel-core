@@ -1,7 +1,9 @@
-"""Rotation, schedule and clock overlay data, and the rules for when a schedule applies."""
+"""Rotation, schedule, clock overlay and effects data, and the rules for when a
+schedule applies."""
 
 from __future__ import annotations
 
+import copy
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, time, timedelta
@@ -236,3 +238,137 @@ class ClockSettings:
     def to_dict(self) -> dict[str, Any]:
         return {"enabled": self.enabled, "format": self.format,
                 "position": self.position, "size": self.size}
+
+
+# The overlay effects (io.pipanel.Compositor.SetEffects): snow, frost,
+# Christmas lights and a snow bank, after DeckScapes.  The limits and names
+# are the compositor's, checked here so a bad value is refused to the caller.
+EFFECT_INTENSITY = (10, 100)
+BANK_HEIGHT = (1, 25)
+EFFECTS_FPS_MAX = 240
+EFFECTS_FLAKES_MAX = 1000
+LIGHT_CHOICES = {
+    "bulb": ("incandescent", "c9", "led", "fairy"),
+    "style": ("scalloped", "roof", "natural"),
+    "palette": ("multi", "warm", "redgreen", "ice"),
+    "sequence": ("steady", "alternating", "fade", "chase", "breathing", "twinkle"),
+    "speed": ("normal", "fast"),
+}
+# DeckScapes' presets.  A preset fills in the keys the table leaves out.
+LIGHT_PRESETS: dict[str, dict[str, Any]] = {
+    "vintage": {"bulb": "c9", "style": "scalloped", "palette": "multi",
+                "sequence": "fade", "speed": "normal", "brightness": 100},
+    "wonderland": {"bulb": "led", "style": "roof", "palette": "ice",
+                   "sequence": "twinkle", "speed": "normal", "brightness": 100},
+    "magic": {"bulb": "fairy", "palette": "multi",
+              "sequence": "twinkle", "speed": "normal", "brightness": 100},
+}
+_EFFECT_DEFAULTS: dict[str, Any] = {
+    "snow": {"enabled": False, "intensity": 50},
+    "frost": {"enabled": False, "intensity": 40},
+    "lights": {"enabled": False, "bulb": "incandescent", "style": "scalloped",
+               "palette": "multi", "sequence": "steady", "speed": "normal",
+               "brightness": 100},
+    "bank": {"enabled": False, "max_height": 6},
+    "skip_slots": [],
+    "max_fps": 0,
+    "max_flakes": 0,
+}
+
+
+def _int_in(value: Any, lo: int, hi: int, what: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not lo <= value <= hi:
+        raise ValidationError(f"{what} must be a whole number {lo}-{hi}")
+    return value
+
+
+class EffectsSettings:
+    """The compositor's overlay effects, as ctl wants them (panel.toml's
+    [effects]).  Like the clock, the reconcile pass pushes them to the
+    compositor whenever what it reports differs.
+
+    Each part (snow, frost, lights, bank) is a table whose omitted keys keep
+    their values; lights may name a `preset`, which fills in the keys the
+    table leaves out.  Changing a lights key without naming a preset drops
+    the preset (it is then "custom", as in DeckScapes)."""
+
+    __slots__ = ("_d",)
+
+    def __init__(self, data: dict[str, Any] | None = None) -> None:
+        self._d = copy.deepcopy(data if data is not None else _EFFECT_DEFAULTS)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "EffectsSettings":
+        return cls().merged(data)
+
+    def merged(self, changes: dict[str, Any]) -> "EffectsSettings":
+        """These settings with |changes| applied; None/absent keys are kept."""
+        unknown = set(changes) - set(_EFFECT_DEFAULTS)
+        if unknown:
+            raise ValidationError(f"unknown effects key(s): {', '.join(sorted(unknown))}")
+        d = copy.deepcopy(self._d)
+        for part in ("snow", "frost", "lights", "bank"):
+            raw = changes.get(part)
+            if raw is None:
+                continue
+            if not isinstance(raw, dict):
+                raise ValidationError(f"{part} must be a table")
+            d[part] = self._merge_part(part, d[part], raw)
+        if changes.get("skip_slots") is not None:
+            slots = changes["skip_slots"]
+            if not isinstance(slots, list) or not all(isinstance(x, str) and x for x in slots):
+                raise ValidationError("skip_slots must be a list of slot (app) names")
+            d["skip_slots"] = list(slots)
+        if changes.get("max_fps") is not None:
+            d["max_fps"] = _int_in(changes["max_fps"], 0, EFFECTS_FPS_MAX, "max_fps")
+        if changes.get("max_flakes") is not None:
+            d["max_flakes"] = _int_in(changes["max_flakes"], 0, EFFECTS_FLAKES_MAX, "max_flakes")
+        return EffectsSettings(d)
+
+    @staticmethod
+    def _merge_part(part: str, current: dict[str, Any], raw: dict[str, Any]) -> dict[str, Any]:
+        allowed = set(_EFFECT_DEFAULTS[part]) | ({"preset"} if part == "lights" else set())
+        unknown = set(raw) - allowed
+        if unknown:
+            raise ValidationError(f"unknown {part} key(s): {', '.join(sorted(unknown))}")
+        values = {k: v for k, v in raw.items() if v is not None}
+        new = dict(current)
+        if part == "lights":
+            preset = values.pop("preset", None)
+            if preset is not None:
+                if preset not in LIGHT_PRESETS:
+                    raise ValidationError(
+                        f"lights preset must be one of {', '.join(LIGHT_PRESETS)}")
+                new.update(LIGHT_PRESETS[preset])
+                new["preset"] = preset
+            elif set(values) - {"enabled"}:
+                new.pop("preset", None)
+        new.update(values)
+        if not isinstance(new["enabled"], bool):
+            raise ValidationError(f"{part}.enabled must be true or false")
+        if part in ("snow", "frost"):
+            _int_in(new["intensity"], *EFFECT_INTENSITY, f"{part}.intensity")
+        elif part == "bank":
+            _int_in(new["max_height"], *BANK_HEIGHT, "bank.max_height")
+        else:
+            for key, choices in LIGHT_CHOICES.items():
+                if new[key] not in choices:
+                    raise ValidationError(f"lights.{key} must be one of {', '.join(choices)}")
+            _int_in(new["brightness"], *EFFECT_INTENSITY, "lights.brightness")
+        return new
+
+    def to_dict(self) -> dict[str, Any]:
+        """For panel.toml and GetState: everything, the lights' preset too."""
+        return copy.deepcopy(self._d)
+
+    def to_compositor(self) -> dict[str, Any]:
+        """SetEffects' parameters, as the compositor also reports them."""
+        d = copy.deepcopy(self._d)
+        d["lights"].pop("preset", None)
+        return d
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, EffectsSettings) and self._d == other._d
+
+    def __repr__(self) -> str:
+        return f"EffectsSettings({self._d!r})"

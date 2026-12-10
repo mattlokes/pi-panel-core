@@ -63,6 +63,12 @@ class CompositorLink:
         compositor too old to have one."""
         return self.status.get("clock") if self.online else None
 
+    @property
+    def effects(self) -> dict[str, Any] | None:
+        """The overlay effects as the compositor reports them; None from a
+        compositor too old to have them."""
+        return self.status.get("effects") if self.online else None
+
     def mapped(self) -> set[str]:
         """Registered slots that currently have a mapped window."""
         return {n for n, s in self.slots.items() if s.get("registered") and s.get("mapped")}
@@ -168,4 +174,16 @@ class CompositorLink:
             return exc.error
         except _LINK_ERRORS as exc:
             log.debug("set clock failed: %s", exc)
+            return None   # the link is going down; the next snapshot retries
+
+    async def set_effects(self, effects: dict[str, Any]) -> str | None:
+        """Push the effects settings. Returns None, or the error that refused them."""
+        try:
+            await self.client.call(f"{IFACE}.SetEffects", effects)
+            return None
+        except VarlinkError as exc:
+            log.error("compositor refused the effects settings: %s %s", exc.error, exc.parameters)
+            return exc.error
+        except _LINK_ERRORS as exc:
+            log.debug("set effects failed: %s", exc)
             return None   # the link is going down; the next snapshot retries

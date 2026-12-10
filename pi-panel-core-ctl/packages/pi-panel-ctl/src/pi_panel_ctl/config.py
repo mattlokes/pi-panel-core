@@ -1,5 +1,5 @@
 """panel.toml: the panel's main configuration (enabled packages, rotations,
-schedules, the clock overlay).
+schedules, the clock overlay, the overlay effects).
 
 People edit this file by hand, and ctl changes it over Varlink. A change made
 over Varlink is *merged* into the file on disk with tomlkit: only the keys it
@@ -21,6 +21,15 @@ Hand edits take effect with `pi-panel-ctl reload` (or SIGHUP, or a restart).
     format = "%H:%M"              # strftime(3)
     position = "bottom_right"     # top_left, top_right, bottom_left, bottom_right, center
     size = 0                      # text height in px; 0 = automatic
+
+    [effects]                     # overlay effects, after DeckScapes
+    skip_slots = ["webrtc-client"]  # hidden while these apps show
+    [effects.snow]
+    enabled = true
+    intensity = 50                # 10-100
+    [effects.lights]
+    enabled = true
+    preset = "vintage"            # or set bulb, style, palette, sequence, ...
 
     [[schedule]]
     name = "night"
@@ -57,14 +66,14 @@ import tomlkit.exceptions
 from pi_panel_mqtt.config import ConfigError as MqttConfigError
 from pi_panel_mqtt.config import validate as validate_mqtt
 
-from .model import ClockSettings, Rotation, Schedule, ValidationError
+from .model import ClockSettings, EffectsSettings, Rotation, Schedule, ValidationError
 
 log = logging.getLogger("pi-panel-ctl")
 
 SCHEMA = 1
 TRANSITIONS = ("fade", "cut")
 KNOWN_KEYS = {"schema", "enabled", "selected_rotation", "default_seconds", "transition",
-              "rotation", "schedule", "clock", "mqtt"}
+              "rotation", "schedule", "clock", "effects", "mqtt"}
 
 HEADER = """\
 # pi-panel's main configuration.
@@ -92,6 +101,7 @@ class CtlConfig:
     rotations: dict[str, Rotation] = field(default_factory=dict)
     schedules: list[Schedule] = field(default_factory=list)
     clock: ClockSettings = field(default_factory=ClockSettings)
+    effects: EffectsSettings = field(default_factory=EffectsSettings)
     # The [mqtt] table as written (validated by pi_panel_mqtt), or None: no bridge.
     # ctl only decides whether pi-panel-mqtt.service runs; the bridge reads it.
     mqtt: dict[str, Any] | None = None
@@ -158,6 +168,14 @@ class CtlConfig:
         except ValidationError as exc:
             raise ValidationError(f"clock: {exc}") from None
 
+        raw_effects = data.get("effects", {})
+        if not isinstance(raw_effects, dict):
+            raise ValidationError("effects must be a table")
+        try:
+            cfg.effects = EffectsSettings.from_dict(raw_effects)
+        except ValidationError as exc:
+            raise ValidationError(f"effects: {exc}") from None
+
         for i, raw in enumerate(_tables(data, "rotation")):
             try:
                 rot = Rotation.from_dict(raw)
@@ -195,6 +213,7 @@ class CtlConfig:
             "default_seconds": self.default_seconds,
             "transition": self.transition,
             "clock": self.clock.to_dict(),
+            "effects": self.effects.to_dict(),
             "rotation": [r.to_dict() for r in self.rotations.values()],
             "schedule": [s.to_config() for s in self.schedules],
         }
@@ -220,8 +239,8 @@ class CtlConfig:
         for key, value in new.items():
             if base is not None and base.get(key) == value:
                 continue
-            if key == "clock" and isinstance(doc.get("clock"), dict):
-                _merge_table(doc["clock"], value)
+            if key in ("clock", "effects") and isinstance(doc.get(key), dict):
+                _merge_table(doc[key], value)
             elif key in ("rotation", "schedule"):
                 if value:
                     doc[key] = _aot(value)
@@ -258,11 +277,13 @@ def _read_document(path: Path) -> tomlkit.TOMLDocument:
 
 
 def _merge_table(table: Any, values: dict[str, Any]) -> None:
-    """Update a table in place, so its comments survive."""
+    """Update a table in place, sub-tables too, so its comments survive."""
     for k in [k for k in table if k not in values]:
         del table[k]
     for k, v in values.items():
-        if table.get(k) != v:
+        if isinstance(v, dict) and isinstance(table.get(k), dict):
+            _merge_table(table[k], v)
+        elif table.get(k) != v:
             table[k] = v
 
 

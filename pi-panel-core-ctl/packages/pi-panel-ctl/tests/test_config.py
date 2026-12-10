@@ -161,3 +161,60 @@ def test_saves_keep_the_mqtt_table(tmp_path):
     other = tmp_path / "other.toml"
     again.save(other)
     assert CtlConfig.load(other).mqtt == again.mqtt
+
+
+EFFECTS_TOML = """\
+enabled = ["photos"]
+
+# Winter.
+[effects]
+skip_slots = ["cam"]   # video
+
+[effects.snow]
+enabled = true         # keep this comment
+intensity = 80
+
+[effects.lights]
+enabled = true
+preset = "magic"
+brightness = 60
+"""
+
+
+def test_effects_table_with_preset(tmp_path):
+    path = tmp_path / "panel.toml"
+    path.write_text(EFFECTS_TOML)
+    cfg = CtlConfig.load(path)
+    fx = cfg.effects.to_compositor()
+    assert fx["snow"] == {"enabled": True, "intensity": 80}
+    assert fx["lights"]["bulb"] == "fairy" and fx["lights"]["sequence"] == "twinkle"
+    assert fx["lights"]["brightness"] == 60          # the table wins over the preset
+    assert fx["frost"]["enabled"] is False           # parts left out keep the defaults
+    assert fx["skip_slots"] == ["cam"]
+    assert cfg.effects.to_dict()["lights"]["preset"] == "magic"
+
+
+def test_effects_merge_keeps_comments(tmp_path):
+    path = tmp_path / "panel.toml"
+    path.write_text(EFFECTS_TOML)
+    cfg = CtlConfig.load(path)
+    base = cfg.to_toml()
+    cfg.effects = cfg.effects.merged({"snow": {"intensity": 30}})
+    cfg.save(path, base)
+    text = path.read_text()
+    assert "# keep this comment" in text and "# video" in text and "# Winter." in text
+    assert CtlConfig.load(path).effects.to_dict()["snow"]["intensity"] == 30
+
+
+@pytest.mark.parametrize("toml, message", [
+    ('[effects]\nsparkle = true\n', "unknown effects key"),
+    ('[effects.snow]\ncolour = "red"\n', "unknown snow key"),
+    ('[effects.frost]\nintensity = 0\n', "frost.intensity"),
+    ('[effects.lights]\npreset = "disco"\n', "lights preset"),
+    ('effects = 3\n', "effects must be a table"),
+])
+def test_effects_errors(tmp_path, toml, message):
+    path = tmp_path / "panel.toml"
+    path.write_text(toml)
+    with pytest.raises(ValidationError, match=message):
+        CtlConfig.load(path)

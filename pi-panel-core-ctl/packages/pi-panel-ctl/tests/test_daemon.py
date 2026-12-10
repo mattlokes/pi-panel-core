@@ -561,3 +561,44 @@ async def test_bad_mqtt_table_is_refused_by_reload(workdir):
         assert "port must be an integer" in exc.value.parameters["message"]
         assert p.units.state(MQTT_UNIT) == "active"
         assert p.ctl.config.mqtt == {"host": "broker"}
+
+
+async def test_effects_are_applied_persisted_and_reapplied(workdir):
+    async with Panel(workdir, APPS, enabled=["photos"]) as p:
+        # Default: all off, as the compositor starts: nothing to send.
+        await asyncio.sleep(0.1)
+        assert p.compositor.effects_calls == []
+        reply = await p.call("SetEffects", {"snow": {"enabled": True, "intensity": 70},
+                                            "lights": {"enabled": True, "preset": "vintage"},
+                                            "skip_slots": ["cam"]})
+        assert reply["effects"]["lights"]["preset"] == "vintage"
+        assert reply["effects"]["lights"]["bulb"] == "c9"
+        await until(lambda: p.compositor.effects["snow"] == {"enabled": True, "intensity": 70})
+        # The compositor gets whole parts, resolved, with no preset.
+        lights = p.compositor.effects["lights"]
+        assert lights["bulb"] == "c9" and lights["sequence"] == "fade" and "preset" not in lights
+        assert p.compositor.effects["skip_slots"] == ["cam"]
+        state = (await p.call("GetState"))["state"]
+        assert state["effects"]["snow"]["intensity"] == 70
+        # Omitted fields are kept; changing a lights field drops the preset.
+        await p.call("SetEffects", {"lights": {"sequence": "twinkle"}})
+        await until(lambda: p.compositor.effects["lights"]["sequence"] == "twinkle")
+        assert p.compositor.effects["lights"]["bulb"] == "c9"
+        # A restarted compositor forgets them; ctl puts them back.
+        p.compositor.reset_effects()
+        await until(lambda: p.compositor.effects["snow"]["enabled"] is True)
+    saved = CtlConfig.load(workdir / "panel.toml").effects.to_dict()
+    assert saved["snow"] == {"enabled": True, "intensity": 70}
+    assert saved["lights"]["sequence"] == "twinkle" and "preset" not in saved["lights"]
+
+
+async def test_effects_validation(workdir):
+    async with Panel(workdir, APPS, enabled=["photos"]) as p:
+        for bad in ({"snow": {"intensity": 5}}, {"snow": {"intensity": 101}},
+                    {"frost": {"enabled": "yes"}}, {"lights": {"bulb": "neon"}},
+                    {"lights": {"preset": "disco"}}, {"bank": {"max_height": 30}},
+                    {"max_fps": 500}, {"max_flakes": -1}, {"skip_slots": [""]}):
+            with pytest.raises(VarlinkError) as exc:
+                await p.call("SetEffects", bad)
+            assert exc.value.error == f"{CTL}.InvalidEffects", bad
+        assert (await p.call("GetState"))["state"]["effects"]["snow"]["enabled"] is False

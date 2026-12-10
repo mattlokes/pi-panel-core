@@ -6,6 +6,7 @@ Tests drive the "windows" directly: `map("a")` is an app's window appearing.
 
 from __future__ import annotations
 
+import copy
 from typing import Any
 
 from pi_panel_varlink import Broadcaster, Call, Interface, Server, VarlinkError
@@ -22,6 +23,7 @@ method GetStatus() -> (status: object)
 method Switch(slot: string, transition: ?string) -> ()
 method SetOutputPower(on: bool) -> ()
 method SetClock(enabled: bool, format: ?string, position: ?string, size: ?int) -> (clock: object)
+method SetEffects(snow: ?object, frost: ?object, lights: ?object, bank: ?object, skip_slots: ?[]string, max_fps: ?int, max_flakes: ?int) -> (effects: object)
 method Subscribe() -> (event: object)
 error NoSuchSlot (slot: string)
 error SlotNotMapped (slot: string)
@@ -29,6 +31,16 @@ error ClockUnavailable (reason: string)
 """
 
 DEFAULT_CLOCK = {"enabled": False, "format": "%H:%M", "position": "bottom_right", "size": 0}
+DEFAULT_EFFECTS = {
+    "snow": {"enabled": False, "intensity": 50},
+    "frost": {"enabled": False, "intensity": 40},
+    "lights": {"enabled": False, "bulb": "incandescent", "style": "scalloped",
+               "palette": "multi", "sequence": "steady", "speed": "normal", "brightness": 100},
+    "bank": {"enabled": False, "max_height": 6},
+    "skip_slots": [],
+    "max_fps": 0,
+    "max_flakes": 0,
+}
 
 
 class FakeCompositor:
@@ -41,6 +53,8 @@ class FakeCompositor:
         self.clock = dict(DEFAULT_CLOCK)
         self.clock_calls: list[dict[str, Any]] = []
         self.clock_unavailable = False   # SetClock(enabled) fails, as with no font
+        self.effects = copy.deepcopy(DEFAULT_EFFECTS)
+        self.effects_calls: list[dict[str, Any]] = []
         self.events = Broadcaster()
         self.server: Server | None = None
         self._next_id = 1
@@ -50,7 +64,7 @@ class FakeCompositor:
     def status(self) -> dict[str, Any]:
         return {"active": self.active, "transitioning": False, "output_power": self.power,
                 "output": {"name": "HEADLESS-1", "width": 1280, "height": 720, "refresh": 0},
-                "clock": dict(self.clock)}
+                "clock": dict(self.clock), "effects": copy.deepcopy(self.effects)}
 
     def _emit(self, kind: str, slot: dict[str, Any] | None = None) -> None:
         event: dict[str, Any] = {"kind": kind, "status": self.status()}
@@ -92,6 +106,7 @@ class FakeCompositor:
         iface.add_method("Switch", self._switch)
         iface.add_method("SetOutputPower", self._power)
         iface.add_method("SetClock", self._set_clock)
+        iface.add_method("SetEffects", self._set_effects)
         iface.add_method("Subscribe", self._subscribe)
         self.server = Server(product="fake-compositor", version="0")
         self.server.add_interface(iface)
@@ -153,6 +168,24 @@ class FakeCompositor:
                 self.clock[key] = call.parameters[key]
         self._emit("clock_changed")
         return {"clock": dict(self.clock)}
+
+    async def _set_effects(self, call: Call) -> dict[str, Any]:
+        """Each part given replaces that part whole, as in the C compositor."""
+        self.effects_calls.append(copy.deepcopy(call.parameters))
+        for key, value in call.parameters.items():
+            if value is not None:
+                if key not in self.effects or (isinstance(self.effects[key], dict)
+                                               and set(value) != set(self.effects[key])):
+                    raise VarlinkError("org.varlink.service.InvalidParameter",
+                                       {"parameter": key})
+                self.effects[key] = copy.deepcopy(value)
+        self._emit("effects_changed")
+        return {"effects": copy.deepcopy(self.effects)}
+
+    def reset_effects(self) -> None:
+        """What a compositor restart does to the effects."""
+        self.effects = copy.deepcopy(DEFAULT_EFFECTS)
+        self._emit("effects_changed")
 
     def reset_clock(self) -> None:
         """What a compositor restart does to the clock."""
