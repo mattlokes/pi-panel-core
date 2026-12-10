@@ -66,6 +66,11 @@ pub struct Flake {
     fall_boost: f32,
 }
 
+/// Output pixels per virtual (Steam Deck) pixel.
+pub fn deck_scale(out_w: u32, out_h: u32) -> f32 {
+    (out_w as f32 / DECK_W).min(out_h as f32 / DECK_H).max(0.25)
+}
+
 /// Where flakes stop falling: the snow bank's surface, in virtual pixels
 /// from the top, at a virtual x.  None = they fall off the bottom.
 pub trait Ground {
@@ -97,7 +102,7 @@ pub struct Snow {
 
 impl Snow {
     pub fn new(out_w: u32, out_h: u32, intensity: u32, max_flakes: usize, seed: u64) -> Snow {
-        let scale = (out_w as f32 / DECK_W).min(out_h as f32 / DECK_H).max(0.25);
+        let scale = deck_scale(out_w, out_h);
         let intensity = intensity as f32;
         Snow {
             rng: Rng::new(seed),

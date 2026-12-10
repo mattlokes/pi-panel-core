@@ -14,6 +14,7 @@
 //! The compositor's side is src/effects.c; the C interface is at the bottom
 //! of this file and in include/ppfx.h.
 
+pub mod bank;
 pub mod canvas;
 pub mod config;
 pub mod frost;
@@ -25,12 +26,13 @@ pub mod worker;
 
 use std::ffi::{c_char, CStr, CString};
 
+use bank::Bank;
 use canvas::{Canvas, Rect};
 use config::Config;
 use frost::Frost;
 use image::{Image, Node};
 use lights::Lights;
-use snow::Snow;
+use snow::{Ground, Snow};
 
 /// Snow wants every frame it can get; nothing else does yet.
 const FRAME_ASAP: f64 = 0.0;
@@ -48,6 +50,7 @@ pub struct Engine {
     snow: Option<Snow>,
     frost: Option<Frost>,
     lights: Option<Lights>,
+    bank: Option<Bank>,
     /// Monotonic ns of the first tick: effect clocks count from there, so
     /// they stay small enough for f32 maths.
     epoch: Option<u64>,
@@ -73,6 +76,7 @@ impl Engine {
             snow: None,
             frost: None,
             lights: None,
+            bank: None,
             epoch: None,
             nodes: Vec::new(),
             touched: Vec::new(),
@@ -166,6 +170,13 @@ impl Engine {
             }
             (false, None) => {}
         }
+
+        let bank_cfg = self.config.bank.clone();
+        match (bank_cfg.enabled, self.bank.as_mut()) {
+            (true, Some(b)) => b.set_max_height(bank_cfg.max_height),
+            (true, None) => self.bank = Some(Bank::new(self.width, self.height, bank_cfg.max_height)),
+            (false, _) => self.bank = None,
+        }
         Ok(())
     }
 
@@ -174,6 +185,9 @@ impl Engine {
     pub fn pause(&mut self) {
         if let Some(s) = self.snow.as_mut() {
             s.pause();
+        }
+        if let Some(b) = self.bank.as_mut() {
+            b.pause();
         }
     }
 
@@ -186,9 +200,17 @@ impl Engine {
         let mut wait: Option<f64> = None;
         let mut want = |ms: f64| wait = Some(wait.map_or(ms, |w: f64| w.min(ms)));
 
+        let snowing = self.snow.is_some();
         if let Some(s) = self.snow.as_mut() {
-            s.step(time, None);
+            // Flakes settle on the bank, if there is one.
+            let ground = self.bank.as_mut().map(|b| b as &mut dyn Ground);
+            s.step(time, ground);
             want(FRAME_ASAP);
+        }
+        if let Some(b) = self.bank.as_mut() {
+            if let Some(ms) = b.tick(time, snowing) {
+                want(ms);
+            }
         }
         if let Some(f) = self.frost.as_mut() {
             if let Some(ms) = f.tick(time) {
@@ -218,12 +240,16 @@ impl Engine {
             f.nodes(base, &mut self.nodes);
             base += f.images().len() as u32;
         }
-        let _ = base;
+        if let Some(b) = self.bank.as_ref() {
+            b.nodes(base, &mut self.nodes);
+        }
     }
 
     /// Every image, in index order (the order the effects stack in).
     pub fn images(&self) -> impl Iterator<Item = &Image> {
-        self.frost.iter().flat_map(|f| f.images().iter())
+        let frost = self.frost.iter().flat_map(|f| f.images().iter());
+        let bank = self.bank.iter().flat_map(|b| b.images().iter());
+        frost.chain(bank)
     }
 
     /// Does anything draw on the canvas?
@@ -547,6 +573,26 @@ mod tests {
         }
         assert!(!e.any_enabled());
         assert!(e.nodes().is_empty());
+    }
+
+    #[test]
+    fn snow_builds_a_bank() {
+        let mut e = Engine::new(1280, 800, 60_000, false, 3);
+        e.configure(&json!({
+            "snow": {"enabled": true, "intensity": 100},
+            "bank": {"enabled": true, "max_height": 6},
+        }))
+        .unwrap();
+        let mut now = 1_000_000_000u64;
+        // Two simulated minutes of heavy snow.
+        for _ in 0..(120 * 60) {
+            now = e.tick(now).unwrap();
+        }
+        assert_eq!(e.nodes().len(), 1, "the bank");
+        let n = e.nodes()[0];
+        let img = e.image(n.image as usize).unwrap();
+        assert_eq!(n.y as u32 + img.height, 800);
+        assert!(img.height > 5, "{} px after two minutes", img.height);
     }
 
     #[test]
