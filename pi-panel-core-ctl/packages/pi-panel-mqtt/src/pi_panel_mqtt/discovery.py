@@ -22,7 +22,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from .schema import CLOCK_POSITIONS, OFF, ON, Topics, encode
+from .schema import CLOCK_POSITIONS, OFF, ON, SNOW_SHAPES, Topics, encode
 
 _SAFE = re.compile(r"[^a-zA-Z0-9_-]")
 
@@ -96,8 +96,9 @@ class Discovery:
 
     def messages(self, apps: list[dict[str, Any]], rotations: list[str],
                  actions: dict[str, list[dict[str, str]]],
-                 clock: bool = False) -> list[DiscoveryMessage]:
-        """Every entity. |clock|: ctl has the clock overlay (its state says so)."""
+                 clock: bool = False, effects: bool = False) -> list[DiscoveryMessage]:
+        """Every entity. |clock|, |effects|: ctl has the clock overlay, the
+        overlay effects (its state says so)."""
         t = self.topics
         app_names = sorted(a["name"] for a in apps if a["kind"] == "app")
         out = [
@@ -132,6 +133,8 @@ class Discovery:
         ]
         if clock:
             out += self._clock_entities()
+        if effects:
+            out += self._effects_entities()
         for app in sorted(apps, key=lambda a: a["name"]):
             name = app["name"]
             # Home Assistant puts the device name in front of these.
@@ -175,6 +178,30 @@ class Discovery:
                          value_template="{{ value_json.clock.size }}",
                          min=0, max=1000, step=1, mode="box", unit_of_measurement="px",
                          icon="mdi:format-size"),
+        ]
+
+    def _effects_entities(self) -> list[DiscoveryMessage]:
+        """The snow effect and its bank. Like the clock's, these settings live
+        in ctl, so they need bridge + ctl only."""
+        t = self.topics
+        snow = "value_json.effects.snow"
+        return [
+            self._entity("switch", "effects_snow", "Snow",
+                         command_topic=t.command("effects", "snow", "enabled"), state_topic=t.state,
+                         value_template=f"{{{{ '{ON}' if {snow}.enabled else '{OFF}' }}}}",
+                         payload_on=ON, payload_off=OFF, icon="mdi:snowflake"),
+            self._entity("number", "effects_snow_intensity", "Snow intensity",
+                         command_topic=t.command("effects", "snow", "intensity"), state_topic=t.state,
+                         value_template=f"{{{{ {snow}.intensity }}}}",
+                         min=10, max=100, step=1, mode="slider", icon="mdi:weather-snowy-heavy"),
+            self._entity("select", "effects_snow_shape", "Snow shape",
+                         command_topic=t.command("effects", "snow", "shape"), state_topic=t.state,
+                         value_template=f"{{{{ {snow}.shape | default('flakes') }}}}",
+                         options=list(SNOW_SHAPES), icon="mdi:shape-outline"),
+            self._entity("switch", "effects_snow_bank", "Snow bank",
+                         command_topic=t.command("effects", "bank", "enabled"), state_topic=t.state,
+                         value_template=f"{{{{ '{ON}' if value_json.effects.bank.enabled else '{OFF}' }}}}",
+                         payload_on=ON, payload_off=OFF, icon="mdi:terrain"),
         ]
 
     def removal(self, topic: str) -> DiscoveryMessage:

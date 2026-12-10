@@ -32,7 +32,8 @@ from pi_panel_varlink import Client, ProtocolError, VarlinkError, VarlinkTimeout
 
 from .config import Settings
 from .discovery import Discovery
-from .schema import CLOCK_KEYS, OFF, OFFLINE, ON, ONLINE, Topics, encode, result_payload
+from .schema import (CLOCK_KEYS, EFFECT_FIELDS, EFFECTS_KEYS, OFF, OFFLINE, ON, ONLINE, Topics,
+                     encode, result_payload)
 
 log = logging.getLogger("pi-panel-mqtt")
 
@@ -90,7 +91,8 @@ class Bridge:
                     out[t.app_actions(app["name"])] = encode(self.actions.get(app["name"], []))
         if self.settings.homeassistant.enabled and self.state is not None:
             for msg in self.discovery.messages(self.apps, self.rotations["rotations"], self.actions,
-                                               clock="clock" in self.state):
+                                               clock="clock" in self.state,
+                                               effects="effects" in self.state):
                 out[msg.topic] = msg.payload
         return out
 
@@ -238,6 +240,8 @@ class Bridge:
             return await self._ctl_call("SelectRotation", {"name": text})
         if parts[0] == "clock":
             return await self._ctl_call("SetClock", _clock_params(parts[1:], payload=text))
+        if parts[0] == "effects":
+            return await self._ctl_call("SetEffects", _effects_params(parts[1:], payload=text))
         if len(parts) >= 3 and parts[0] == "app":
             name, verb = parts[1], parts[2]
             if verb == "restart" and len(parts) == 3:
@@ -373,3 +377,30 @@ def _clock_params(parts: list[str], payload: str) -> dict[str, Any]:
             raise ValueError(f"size must be a whole number, got {payload!r}")
         return {"size": int(size)}
     return {key: payload}
+
+
+def _effects_params(parts: list[str], payload: str) -> dict[str, Any]:
+    """command/effects (JSON, as SetEffects) or command/effects/<part>/<field>
+    (one value) -> SetEffects parameters. ctl validates the values."""
+    if not parts:
+        data = json.loads(payload) if payload.startswith("{") else None
+        if not isinstance(data, dict) or not data or set(data) - set(EFFECTS_KEYS):
+            raise ValueError(f"effects expects a JSON object with any of {', '.join(EFFECTS_KEYS)}")
+        return data
+    kind = EFFECT_FIELDS.get(tuple(parts)) if len(parts) == 2 else None
+    if kind is None:
+        raise ValueError(f"unknown command effects/{'/'.join(parts)}")
+    part, field = parts
+    if kind == "on":
+        value: Any = _on(payload)
+    elif kind == "int":
+        try:
+            number = float(payload)   # Home Assistant's number entity may send "70.0"
+        except ValueError:
+            raise ValueError(f"{field} must be a number, got {payload!r}") from None
+        if not number.is_integer():
+            raise ValueError(f"{field} must be a whole number, got {payload!r}")
+        value = int(number)
+    else:
+        value = payload.strip()
+    return {part: {field: value}}

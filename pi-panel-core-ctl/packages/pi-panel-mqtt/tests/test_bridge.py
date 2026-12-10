@@ -33,6 +33,7 @@ method SelectRotation(name: string) -> ()
 method EnablePackage(name: string, enabled: bool) -> ()
 method RestartPackage(name: string) -> ()
 method SetClock(enabled: ?bool, format: ?string, position: ?string, size: ?int) -> (clock: object)
+method SetEffects(snow: ?object, frost: ?object, lights: ?object, bank: ?object, skip_slots: ?[]string, max_fps: ?int, max_flakes: ?int) -> (effects: object)
 method Subscribe() -> (event: object)
 error NoSuchApp (app: string)
 """
@@ -42,7 +43,9 @@ def state(**kw: Any) -> dict[str, Any]:
     return {"showing": "photos", "reason": "rotation", "output_power": True, "rotation": "default",
             "rotation_paused": False, "holds": [], "active_schedules": [],
             "compositor_online": True,
-            "clock": {"enabled": False, "format": "%H:%M", "position": "bottom_right", "size": 0}} | kw
+            "clock": {"enabled": False, "format": "%H:%M", "position": "bottom_right", "size": 0},
+            "effects": {"snow": {"enabled": False, "intensity": 50, "shape": "flakes"},
+                        "bank": {"enabled": False, "max_height": 6}}} | kw
 
 
 def app(name: str, kind: str = "app", **kw: Any) -> dict[str, Any]:
@@ -63,7 +66,8 @@ class FakeCtl:
     async def start(self) -> None:
         iface = Interface(CTL_DESCRIPTION)
         for name in ("Show", "Release", "Next", "Previous", "SwitchTo", "PauseRotation",
-                     "ResumeRotation", "SelectRotation", "EnablePackage", "RestartPackage", "SetClock"):
+                     "ResumeRotation", "SelectRotation", "EnablePackage", "RestartPackage", "SetClock",
+                     "SetEffects"):
             iface.add_method(name, self._recorder(name))
         iface.add_method("GetState", self._get_state)
         iface.add_method("ListApps", self._list_apps)
@@ -265,6 +269,12 @@ async def test_ctl_going_away_marks_it_offline(rig):
     ("clock/position", "top_left", ("SetClock", {"position": "top_left"})),
     ("clock/size", "48.0", ("SetClock", {"size": 48})),
     ("clock", '{"enabled": true, "size": 0}', ("SetClock", {"enabled": True, "size": 0})),
+    ("effects/snow/enabled", "ON", ("SetEffects", {"snow": {"enabled": True}})),
+    ("effects/snow/intensity", "70.0", ("SetEffects", {"snow": {"intensity": 70}})),
+    ("effects/snow/shape", "dots", ("SetEffects", {"snow": {"shape": "dots"}})),
+    ("effects/bank/enabled", "OFF", ("SetEffects", {"bank": {"enabled": False}})),
+    ("effects", '{"snow": {"enabled": true, "intensity": 30}}',
+     ("SetEffects", {"snow": {"enabled": True, "intensity": 30}})),
 ])
 async def test_commands_map_to_ctl_calls(rig, path, payload, expected):
     bridge, ctl, client, _ = rig
@@ -451,3 +461,37 @@ async def test_session_subscribes_and_routes_replayed_leftovers(rig):
                                     "homeassistant/+/pi_panel_jazz/+/config"]
     assert ("pi-panel/jazz/app/music/actions", b"", True) in broker.published
     assert ("Next", {}) in ctl.calls
+
+
+async def test_snow_entities(rig):
+    bridge, ctl, client, _ = rig
+    switch = discovery_config(client, "/effects_snow/config")
+    assert switch["command_topic"] == "pi-panel/jazz/command/effects/snow/enabled"
+    assert "value_json.effects.snow.enabled" in switch["value_template"]
+    intensity = discovery_config(client, "/effects_snow_intensity/config")
+    assert (intensity["min"], intensity["max"], intensity["mode"]) == (10, 100, "slider")
+    assert discovery_config(client, "/effects_snow_shape/config")["options"] == ["flakes", "dots"]
+    assert discovery_config(client, "/effects_snow_bank/config")["command_topic"].endswith(
+        "/effects/bank/enabled")
+    # Settings in ctl: bridge + ctl availability only.
+    assert len(switch["availability"]) == 2
+
+
+async def test_no_snow_entities_from_a_ctl_without_effects(rig):
+    bridge, ctl, client, _ = rig
+    ctl.state = {k: v for k, v in state().items() if k != "effects"}
+    ctl.emit("state_changed")
+    await until(lambda: discovery_config(client, "/effects_snow/config") is None)
+
+
+async def test_bad_effects_commands(rig):
+    bridge, ctl, client, _ = rig
+    before = len(ctl.calls)
+    for path, payload in (("effects/snow/intensity", b"lots"), ("effects/snow/intensity", b"4.5"),
+                          ("effects/snow/enabled", b"maybe"), ("effects/snow/colour", b"red"),
+                          ("effects/frost/enabled", b"ON"), ("effects", b"snow"),
+                          ("effects", b'{"rain": {}}')):
+        await bridge.handle(f"pi-panel/jazz/command/{path}", payload)
+        result = json.loads(client.last("pi-panel/jazz/command/result"))
+        assert result["ok"] is False and result["detail"]["error"] == "invalid", (path, payload)
+    assert len(ctl.calls) == before

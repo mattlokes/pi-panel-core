@@ -27,8 +27,14 @@ broker reconnect):
     command/clock/format          strftime(3) format, e.g. %H:%M
     command/clock/position        top_left, top_right, bottom_left, bottom_right, center
     command/clock/size            text height in px; 0 = automatic
+    command/effects               JSON, as io.pipanel.Ctl.SetEffects, e.g. {"snow": {"intensity": 70}}
+    command/effects/snow/enabled    ON / OFF
+    command/effects/snow/intensity  10-100
+    command/effects/snow/shape      flakes, dots
+    command/effects/bank/enabled    ON / OFF (the snow bank)
 
-The clock overlay's settings are part of the state topic (`clock`).
+The clock overlay's and the effects' settings are part of the state topic
+(`clock`, `effects`).
 
     command/result                JSON outcome of the last command (not retained)
 """
@@ -46,6 +52,13 @@ ON = "ON"
 OFF = "OFF"
 CLOCK_POSITIONS = ("top_left", "top_right", "bottom_left", "bottom_right", "center")
 CLOCK_KEYS = ("enabled", "format", "position", "size")
+SNOW_SHAPES = ("flakes", "dots")
+EFFECTS_KEYS = ("snow", "frost", "lights", "bank", "skip_slots", "max_fps", "max_flakes")
+# command/effects/<part>/<field>, and how its payload is read.
+EFFECT_FIELDS = {
+    ("snow", "enabled"): "on", ("snow", "intensity"): "int", ("snow", "shape"): "text",
+    ("bank", "enabled"): "on",
+}
 
 
 @dataclass(frozen=True, slots=True)
