@@ -35,9 +35,11 @@ librust-serde-json-dev
 `pkg-config`, `gcc` (`build-essential`) and `python3` (tools/embed.py) are
 already in Lite.
 
-The Rust lines were added on 2026-12-10 with the overlay effects. They were
-installed on starscream (trixie, rustc 1.85.1), not measured on Lite like the
-rest.
+The Rust lines were added on 2026-12-10 with the overlay effects. On prime
+(Lite, already holding the other build packages) they brought in 277
+packages: rustc, cargo, libstd-rust-1.85, libstd-rust-dev, libgit2-1.9,
+libhttp-parser2.9, libmbedtls21 and libmbedx509-7, and 269 `librust-*-dev`
+crates (the closure of resvg's dependencies).
 
 ## Runtime
 
