@@ -68,6 +68,19 @@ class Discovery:
             device["sw_version"] = app["version"]
         return device
 
+    @property
+    def _effects_device(self) -> dict[str, Any]:
+        """"Pi Panel (jazz) - Effects", connected via the panel: every effect
+        setting together.  The double underscore keeps it apart from an app
+        called "effects"."""
+        return {
+            "identifiers": [f"{self.node_id}__effects"],
+            "name": f"Pi Panel ({self.topics.device_id}) - Effects",
+            "manufacturer": "pi-panel",
+            "model": "pi-panel effects",
+            "via_device": self.node_id,
+        }
+
     def _availability(self, compositor: bool = False) -> list[dict[str, str]]:
         """Available only while the bridge and ctl are up: otherwise the state
         topics hold stale values and the entities must not lie. Display
@@ -187,6 +200,11 @@ class Discovery:
         The lights' looks (bulb, style, ...) are config entities; on/off,
         preset and brightness are controls."""
         t = self.topics
+        device = self._effects_device
+
+        def entity(*args: Any, **kw: Any) -> DiscoveryMessage:
+            return self._entity(*args, device=device, **kw)
+
         snow = "value_json.effects.snow"
         frost = "value_json.effects.frost"
         lights = "value_json.effects.lights"
@@ -194,47 +212,47 @@ class Discovery:
                  "palette": "mdi:palette-outline", "sequence": "mdi:led-strip-variant",
                  "speed": "mdi:speedometer"}
         looks = [
-            self._entity("select", f"effects_lights_{key}", f"Lights {key}", entity_category="config",
+            entity("select", f"effects_lights_{key}", f"Lights {key}", entity_category="config",
                          command_topic=t.command("effects", "lights", key), state_topic=t.state,
                          value_template=f"{{{{ {lights}.{key} }}}}",
                          options=list(choices), icon=icons[key])
             for key, choices in LIGHT_CHOICES.items()
         ]
         return looks + [
-            self._entity("switch", "effects_frost", "Frost",
+            entity("switch", "effects_frost", "Frost",
                          command_topic=t.command("effects", "frost", "enabled"), state_topic=t.state,
                          value_template=f"{{{{ '{ON}' if {frost}.enabled else '{OFF}' }}}}",
                          payload_on=ON, payload_off=OFF, icon="mdi:snowflake-melt"),
-            self._entity("number", "effects_frost_intensity", "Frost intensity",
+            entity("number", "effects_frost_intensity", "Frost intensity",
                          command_topic=t.command("effects", "frost", "intensity"), state_topic=t.state,
                          value_template=f"{{{{ {frost}.intensity }}}}",
                          min=10, max=100, step=1, mode="slider", icon="mdi:snowflake-variant"),
-            self._entity("switch", "effects_lights", "Lights",
+            entity("switch", "effects_lights", "Lights",
                          command_topic=t.command("effects", "lights", "enabled"), state_topic=t.state,
                          value_template=f"{{{{ '{ON}' if {lights}.enabled else '{OFF}' }}}}",
                          payload_on=ON, payload_off=OFF, icon="mdi:string-lights"),
-            self._entity("select", "effects_lights_preset", "Lights preset",
+            entity("select", "effects_lights_preset", "Lights preset",
                          command_topic=t.command("effects", "lights", "preset"), state_topic=t.state,
                          value_template=f"{{{{ {lights}.preset | default('custom') }}}}",
                          options=list(LIGHT_PRESETS), icon="mdi:pine-tree"),
-            self._entity("number", "effects_lights_brightness", "Lights brightness",
+            entity("number", "effects_lights_brightness", "Lights brightness",
                          command_topic=t.command("effects", "lights", "brightness"), state_topic=t.state,
                          value_template=f"{{{{ {lights}.brightness }}}}",
                          min=10, max=100, step=1, mode="slider", unit_of_measurement="%",
                          icon="mdi:brightness-6"),
-            self._entity("switch", "effects_snow", "Snow",
+            entity("switch", "effects_snow", "Snow",
                          command_topic=t.command("effects", "snow", "enabled"), state_topic=t.state,
                          value_template=f"{{{{ '{ON}' if {snow}.enabled else '{OFF}' }}}}",
                          payload_on=ON, payload_off=OFF, icon="mdi:snowflake"),
-            self._entity("number", "effects_snow_intensity", "Snow intensity",
+            entity("number", "effects_snow_intensity", "Snow intensity",
                          command_topic=t.command("effects", "snow", "intensity"), state_topic=t.state,
                          value_template=f"{{{{ {snow}.intensity }}}}",
                          min=10, max=100, step=1, mode="slider", icon="mdi:weather-snowy-heavy"),
-            self._entity("select", "effects_snow_shape", "Snow shape",
+            entity("select", "effects_snow_shape", "Snow shape",
                          command_topic=t.command("effects", "snow", "shape"), state_topic=t.state,
                          value_template=f"{{{{ {snow}.shape | default('flakes') }}}}",
                          options=list(SNOW_SHAPES), icon="mdi:shape-outline"),
-            self._entity("switch", "effects_snow_bank", "Snow bank",
+            entity("switch", "effects_snow_bank", "Snow bank",
                          command_topic=t.command("effects", "bank", "enabled"), state_topic=t.state,
                          value_template=f"{{{{ '{ON}' if value_json.effects.bank.enabled else '{OFF}' }}}}",
                          payload_on=ON, payload_off=OFF, icon="mdi:terrain"),

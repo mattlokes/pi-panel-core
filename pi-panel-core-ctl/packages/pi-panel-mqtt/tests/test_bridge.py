@@ -524,3 +524,18 @@ async def test_frost_and_lights_entities(rig):
     sequence = discovery_config(client, "/effects_lights_sequence/config")
     assert sequence["options"][-1] == "twinkle"
     assert discovery_config(client, "/effects_lights_brightness/config")["unit_of_measurement"] == "%"
+
+
+async def test_effects_have_a_device_of_their_own(rig):
+    bridge, ctl, client, _ = rig
+    names = ("effects_snow", "effects_snow_bank", "effects_frost", "effects_lights",
+             "effects_lights_preset", "effects_lights_bulb")
+    for name in names:
+        device = discovery_config(client, f"/{name}/config")["device"]
+        assert device["identifiers"] == ["pi_panel_jazz__effects"], name
+        assert device["name"] == "Pi Panel (jazz) - Effects"
+        assert device["via_device"] == "pi_panel_jazz"
+    # The unique ids stay as they were, so entity ids don't change.
+    assert discovery_config(client, "/effects_snow/config")["unique_id"] == "pi_panel_jazz_effects_snow"
+    # The clock stays on the panel's own device.
+    assert discovery_config(client, "/clock_overlay/config")["device"]["identifiers"] == ["pi_panel_jazz"]
