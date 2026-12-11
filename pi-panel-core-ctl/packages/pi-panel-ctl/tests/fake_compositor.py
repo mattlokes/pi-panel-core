@@ -32,7 +32,7 @@ error ClockUnavailable (reason: string)
 
 DEFAULT_CLOCK = {"enabled": False, "format": "%H:%M", "position": "bottom_right", "size": 0}
 DEFAULT_EFFECTS = {
-    "snow": {"enabled": False, "intensity": 50, "shape": "flakes"},
+    "snow": {"enabled": False, "intensity": 50, "shape": "flakes", "size": 100},
     "frost": {"enabled": False, "intensity": 40},
     "lights": {"enabled": False, "bulb": "incandescent", "style": "scalloped",
                "palette": "multi", "sequence": "steady", "speed": "normal", "brightness": 100},

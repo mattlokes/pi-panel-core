@@ -574,7 +574,7 @@ async def test_effects_are_applied_persisted_and_reapplied(workdir):
         assert reply["effects"]["lights"]["preset"] == "vintage"
         assert reply["effects"]["lights"]["bulb"] == "c9"
         await until(lambda: p.compositor.effects["snow"]
-                    == {"enabled": True, "intensity": 70, "shape": "flakes"})
+                    == {"enabled": True, "intensity": 70, "shape": "flakes", "size": 100})
         # The compositor gets whole parts, resolved, with no preset.
         lights = p.compositor.effects["lights"]
         assert lights["bulb"] == "c9" and lights["sequence"] == "fade" and "preset" not in lights
@@ -589,7 +589,7 @@ async def test_effects_are_applied_persisted_and_reapplied(workdir):
         p.compositor.reset_effects()
         await until(lambda: p.compositor.effects["snow"]["enabled"] is True)
     saved = CtlConfig.load(workdir / "panel.toml").effects.to_dict()
-    assert saved["snow"] == {"enabled": True, "intensity": 70, "shape": "flakes"}
+    assert saved["snow"] == {"enabled": True, "intensity": 70, "shape": "flakes", "size": 100}
     assert saved["lights"]["sequence"] == "twinkle" and "preset" not in saved["lights"]
 
 
@@ -599,7 +599,7 @@ async def test_effects_validation(workdir):
                     {"frost": {"enabled": "yes"}}, {"lights": {"bulb": "neon"}},
                     {"lights": {"preset": "disco"}}, {"bank": {"max_height": 30}},
                     {"max_fps": 500}, {"max_flakes": -1}, {"skip_slots": [""]},
-                    {"snow": {"shape": "stars"}}):
+                    {"snow": {"shape": "stars"}}, {"snow": {"size": 400}}):
             with pytest.raises(VarlinkError) as exc:
                 await p.call("SetEffects", bad)
             assert exc.value.error == f"{CTL}.InvalidEffects", bad

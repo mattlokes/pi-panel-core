@@ -174,6 +174,7 @@ skip_slots = ["cam"]   # video
 enabled = true         # keep this comment
 intensity = 80
 shape = "dots"
+size = 150
 
 [effects.lights]
 enabled = true
@@ -187,7 +188,7 @@ def test_effects_table_with_preset(tmp_path):
     path.write_text(EFFECTS_TOML)
     cfg = CtlConfig.load(path)
     fx = cfg.effects.to_compositor()
-    assert fx["snow"] == {"enabled": True, "intensity": 80, "shape": "dots"}
+    assert fx["snow"] == {"enabled": True, "intensity": 80, "shape": "dots", "size": 150}
     assert fx["lights"]["bulb"] == "fairy" and fx["lights"]["sequence"] == "twinkle"
     assert fx["lights"]["brightness"] == 60          # the table wins over the preset
     assert fx["frost"]["enabled"] is False           # parts left out keep the defaults
@@ -212,6 +213,7 @@ def test_effects_merge_keeps_comments(tmp_path):
     ('[effects.snow]\ncolour = "red"\n', "unknown snow key"),
     ('[effects.frost]\nintensity = 0\n', "frost.intensity"),
     ('[effects.snow]\nshape = "stars"\n', "snow.shape"),
+    ('[effects.snow]\nsize = 10\n', "snow.size"),
     ('[effects.lights]\npreset = "disco"\n', "lights preset"),
     ('effects = 3\n', "effects must be a table"),
 ])

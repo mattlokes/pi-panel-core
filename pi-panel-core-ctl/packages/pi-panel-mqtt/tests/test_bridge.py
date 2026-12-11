@@ -44,7 +44,7 @@ def state(**kw: Any) -> dict[str, Any]:
             "rotation_paused": False, "holds": [], "active_schedules": [],
             "compositor_online": True,
             "clock": {"enabled": False, "format": "%H:%M", "position": "bottom_right", "size": 0},
-            "effects": {"snow": {"enabled": False, "intensity": 50, "shape": "flakes"},
+            "effects": {"snow": {"enabled": False, "intensity": 50, "shape": "flakes", "size": 100},
                         "frost": {"enabled": False, "intensity": 40},
                         "lights": {"enabled": False, "bulb": "c9", "style": "scalloped",
                                    "palette": "multi", "sequence": "fade", "speed": "normal",
@@ -276,6 +276,7 @@ async def test_ctl_going_away_marks_it_offline(rig):
     ("effects/snow/enabled", "ON", ("SetEffects", {"snow": {"enabled": True}})),
     ("effects/snow/intensity", "70.0", ("SetEffects", {"snow": {"intensity": 70}})),
     ("effects/snow/shape", "dots", ("SetEffects", {"snow": {"shape": "dots"}})),
+    ("effects/snow/size", "150.0", ("SetEffects", {"snow": {"size": 150}})),
     ("effects/bank/enabled", "OFF", ("SetEffects", {"bank": {"enabled": False}})),
     ("effects/frost/enabled", "ON", ("SetEffects", {"frost": {"enabled": True}})),
     ("effects/frost/intensity", "55.0", ("SetEffects", {"frost": {"intensity": 55}})),
@@ -482,6 +483,10 @@ async def test_snow_entities(rig):
     intensity = discovery_config(client, "/effects_snow_intensity/config")
     assert (intensity["min"], intensity["max"], intensity["mode"]) == (10, 100, "slider")
     assert discovery_config(client, "/effects_snow_shape/config")["options"] == ["flakes", "dots"]
+    size = discovery_config(client, "/effects_snow_size/config")
+    assert (size["min"], size["max"], size["step"], size["unit_of_measurement"]) == (50, 300, 5, "%")
+    assert size["command_topic"].endswith("/effects/snow/size")
+    assert "snow.size" in size["value_template"]
     assert discovery_config(client, "/effects_snow_bank/config")["command_topic"].endswith(
         "/effects/bank/enabled")
     # Settings in ctl: bridge + ctl availability only.
