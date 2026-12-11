@@ -17,6 +17,10 @@
 //! `size` (snow.size) scales every flake as drawn, on top of the fit to the
 //! screen: the simulation doesn't change, except that the edges where flakes
 //! wrap round move out with it, so big flakes don't pop in and out.
+//!
+//! Switched off, the snow stops (`stop`): no new flakes come, and the ones
+//! falling carry on until they land or leave the screen.  It is `finished`
+//! once the last one is gone and erased.
 
 use std::f32::consts::PI;
 
@@ -110,6 +114,8 @@ pub struct Snow {
     sprites: Sprites,
     /// Where the last draw put flakes: erased by the next.
     drawn: Vec<Rect>,
+    /// Switched off: the flakes falling settle, and none come after them.
+    stopping: bool,
 }
 
 impl Snow {
@@ -144,7 +150,27 @@ impl Snow {
             shape,
             sprites: Sprites::new(scale * size, shape),
             drawn: Vec::new(),
+            stopping: false,
         }
+    }
+
+    /// Let the flakes on screen settle, and send no more.
+    pub fn stop(&mut self) {
+        self.stopping = true;
+    }
+
+    /// Snow again, carrying on from the flakes still falling.
+    pub fn resume(&mut self) {
+        self.stopping = false;
+    }
+
+    pub fn stopping(&self) -> bool {
+        self.stopping
+    }
+
+    /// Stopped, every flake gone and erased from the canvas.
+    pub fn finished(&self) -> bool {
+        self.stopping && self.flakes.is_empty() && self.drawn.is_empty()
     }
 
     pub fn set_intensity(&mut self, value: u32) {
@@ -270,12 +296,15 @@ impl Snow {
         let target_wind = self.gust * storm;
         self.wind += (target_wind - self.wind) * (dt * 2.2).min(1.0);
 
-        let count = Snow::count_for(self.level).min(self.max_flakes);
-        while self.flakes.len() < count {
-            let f = self.create_flake();
-            self.flakes.push(f);
+        // Stopping, the flakes there are fall out instead.
+        if !self.stopping {
+            let count = Snow::count_for(self.level).min(self.max_flakes);
+            while self.flakes.len() < count {
+                let f = self.create_flake();
+                self.flakes.push(f);
+            }
+            self.flakes.truncate(count);
         }
-        self.flakes.truncate(count);
 
         let storm_active = storm > 0.0;
         let base_fall = 0.75 + self.level / 200.0;
@@ -290,7 +319,9 @@ impl Snow {
         let m = self.size.max(1.0);
         let (edge, top) = (10.0 * m, 15.0 * m);
 
-        for i in 0..self.flakes.len() {
+        let stopping = self.stopping;
+        let mut i = 0;
+        while i < self.flakes.len() {
             let f = &mut self.flakes[i];
             let mut turbulence_x = 0.0;
             let mut turbulence_y = 0.0;
@@ -315,6 +346,11 @@ impl Snow {
                 * dt;
             f.rotation += (f.spin + storm_spin) * dt;
 
+            // Stopping, a flake leaving the screen anywhere is gone.
+            if stopping && (f.y < -top || f.x < -edge || f.x > width + edge) {
+                self.flakes.swap_remove(i);
+                continue;
+            }
             if f.y < -top {
                 f.y = height + edge;
             }
@@ -328,6 +364,10 @@ impl Snow {
                 }
                 _ => false,
             };
+            if (landed || f.y > height + edge) && stopping {
+                self.flakes.swap_remove(i);
+                continue;
+            }
             if landed || f.y > height + edge {
                 let x = self.rng.f() * width;
                 let sprite = self.random_sprite();
@@ -335,6 +375,7 @@ impl Snow {
                 f.y = -edge;
                 f.x = x;
                 f.sprite = sprite;
+                i += 1;
                 continue;
             }
 
@@ -344,6 +385,7 @@ impl Snow {
             if f.x > width + edge {
                 f.x = -edge;
             }
+            i += 1;
         }
     }
 
@@ -664,6 +706,67 @@ mod draw_tests {
         // Out of range is clamped, not trusted.
         s.set_size(1000);
         assert_eq!(s.size, 3.0);
+    }
+
+    #[test]
+    fn stopping_lets_flakes_settle() {
+        let (w, h) = (1280u32, 720u32);
+        let mut s = Snow::new(w, h, 80, Shape::Flakes, 100, 1000, 6);
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        let mut damage = Vec::new();
+        let mut t = 0.0;
+        let mut fresh = true;
+        let mut frame = |s: &mut Snow, t: f64, px: &mut Vec<u8>| {
+            s.step(t, None);
+            damage.clear();
+            let mut c = Canvas { pixels: px, width: w, height: h, stride: w as usize * 4, background: None };
+            s.draw(&mut c, fresh, &mut damage);
+            fresh = false;
+        };
+        for _ in 0..300 {
+            t += 16.7;
+            frame(&mut s, t, &mut px);
+        }
+        let full = s.flakes().len();
+        assert!(full > 100);
+        s.stop();
+        let mut last = full;
+        let mut settled_at = None;
+        for n in 0..(90 * 60) {
+            t += 16.7;
+            frame(&mut s, t, &mut px);
+            let now = s.flakes().len();
+            assert!(now <= last, "a flake came after stop");
+            last = now;
+            if s.finished() {
+                settled_at = Some(n);
+                break;
+            }
+        }
+        let n = settled_at.expect("never settled");
+        assert!(n > 60, "settled at once ({n} frames)");
+        assert!(px.chunks_exact(4).all(|p| p[3] == 0), "flakes left on the canvas");
+    }
+
+    #[test]
+    fn resume_mid_settle() {
+        let mut s = Snow::new(1280, 800, 50, Shape::Flakes, 100, 1000, 7);
+        let mut t = 0.0;
+        for _ in 0..60 {
+            t += 16.7;
+            s.step(t, None);
+        }
+        s.stop();
+        for _ in 0..600 {
+            t += 16.7;
+            s.step(t, None);
+        }
+        let thinned = s.flakes().len();
+        assert!(thinned < 100, "{thinned}");
+        s.resume();
+        assert!(!s.finished());
+        s.step(t + 16.7, None);
+        assert_eq!(s.flakes().len(), 100);
     }
 
     #[test]

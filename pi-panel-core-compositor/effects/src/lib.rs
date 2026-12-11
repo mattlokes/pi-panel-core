@@ -112,9 +112,10 @@ impl Engine {
         &self.config
     }
 
-    /// Is anything on, or still on its way out?
+    /// Is anything on, or still on its way out (frost melting, snow
+    /// settling)?
     pub fn any_enabled(&self) -> bool {
-        self.config.any_enabled() || self.frost.is_some()
+        self.config.any_enabled() || self.frost.is_some() || self.snow.is_some()
     }
 
     fn max_flakes(&self) -> usize {
@@ -149,8 +150,12 @@ impl Engine {
         let max_flakes = self.max_flakes();
         let snow_cfg = self.config.snow.clone();
         if !snow_cfg.enabled {
-            self.snow = None;
+            // The flakes falling settle (tick drops the snow once they have).
+            if let Some(s) = self.snow.as_mut() {
+                s.stop();
+            }
         } else if let Some(s) = self.snow.as_mut() {
+            s.resume();
             s.set_intensity(snow_cfg.intensity);
             s.set_shape(snow_cfg.shape);
             s.set_size(snow_cfg.size);
@@ -225,6 +230,12 @@ impl Engine {
         let mut wait: Option<f64> = None;
         let mut want = |ms: f64| wait = Some(wait.map_or(ms, |w: f64| w.min(ms)));
 
+        // Switched off and every flake settled and erased: done.  The
+        // canvas goes too, unless the lights are on it.
+        if self.snow.as_ref().is_some_and(Snow::finished) {
+            self.snow = None;
+        }
+        // The bank keeps catching flakes while they settle; it melts after.
         let snowing = self.snow.is_some();
         if let Some(s) = self.snow.as_mut() {
             // Flakes settle on the bank, if there is one.
@@ -563,16 +574,94 @@ mod tests {
         assert_eq!(e.tick(now).unwrap() - now, (1e9 / 20.0) as u64);
     }
 
+    /// Tick and draw as the compositor does until nothing animates.
+    /// Returns the ticks taken.
+    fn run_out(e: &mut Engine, px: &mut [u8], now: &mut u64) -> usize {
+        let stride = e.canvas_size().0 as usize * 4;
+        let mut ticks = 0;
+        while let Some(next) = e.tick(*now) {
+            if e.canvas_enabled() {
+                e.draw_canvas(px, stride, false);
+            }
+            *now = next;
+            ticks += 1;
+            assert!(ticks < 120 * 60, "never settles");
+        }
+        ticks
+    }
+
     #[test]
-    fn switching_off_drops_everything() {
-        let mut e = Engine::new(1280, 800, 0, false, 1);
+    fn switching_off_lets_the_snow_settle_then_drops_it() {
+        let mut e = Engine::new(1280, 800, 60_000, false, 1);
+        let mut px = vec![0u8; 1280 * 800 * 4];
         e.configure(&json!({"snow": {"enabled": true, "intensity": 50}})).unwrap();
-        e.tick(1);
-        assert!(e.canvas_enabled());
+        let mut now = 1_000_000_000u64;
+        now = e.tick(now).unwrap();
+        e.draw_canvas(&mut px, 1280 * 4, true);
         e.configure(&json!({"snow": {"enabled": false, "intensity": 50}})).unwrap();
+        // Still falling.
+        assert!(e.canvas_enabled());
+        assert!(e.any_enabled());
+        let ticks = run_out(&mut e, &mut px, &mut now);
+        assert!(ticks > 60, "gone after {ticks} ticks");
         assert!(!e.canvas_enabled());
-        assert_eq!(e.tick(2), None);
         assert!(!e.any_enabled());
+        assert!(px.chunks_exact(4).all(|p| p[3] == 0), "flakes left behind");
+    }
+
+    #[test]
+    fn no_frozen_flakes_with_the_lights_on() {
+        let (w, h) = (1280u32, 800u32);
+        let mut e = Engine::new(w, h, 60_000, false, 2);
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        e.configure(&json!({"snow": {"enabled": true, "intensity": 80}})).unwrap();
+        let mut on = e.config().to_json()["lights"].clone();
+        on["enabled"] = json!(true);
+        on["sequence"] = json!("steady");
+        e.configure(&json!({ "lights": on })).unwrap();
+        let mut now = 1_000_000_000u64;
+        let mut fresh = true;
+        for _ in 0..120 {
+            now = e.tick(now).unwrap();
+            e.draw_canvas(&mut px, w as usize * 4, fresh);
+            fresh = false;
+        }
+        e.configure(&json!({"snow": {"enabled": false, "intensity": 80}})).unwrap();
+        let mut ticks = 0;
+        while e.snow().is_some() {
+            // Steady lights alone don't animate: the tick that drops the
+            // snow may want no more.
+            now = e.tick(now).unwrap_or(now + 16_666_667);
+            e.draw_canvas(&mut px, w as usize * 4, false);
+            ticks += 1;
+            assert!(ticks < 120 * 60, "never settles");
+        }
+        // The lights stay; below them the canvas is clear.
+        assert!(e.canvas_enabled());
+        let area = e.lights.as_ref().unwrap().area().unwrap();
+        let below = (area.y + area.height) as usize;
+        let row = w as usize * 4;
+        assert!(px[below * row..].chunks_exact(4).all(|p| p[3] == 0), "frozen flakes");
+    }
+
+    #[test]
+    fn snow_back_on_while_settling_carries_on() {
+        let mut e = Engine::new(1280, 800, 60_000, false, 3);
+        e.configure(&json!({"snow": {"enabled": true, "intensity": 50}})).unwrap();
+        let mut now = 1_000_000_000u64;
+        for _ in 0..60 {
+            now = e.tick(now).unwrap();
+        }
+        e.configure(&json!({"snow": {"enabled": false, "intensity": 50}})).unwrap();
+        for _ in 0..600 {
+            now = e.tick(now).unwrap();
+        }
+        let thinned = e.snow().unwrap().flakes().len();
+        assert!(thinned < 100);
+        e.configure(&json!({"snow": {"enabled": true, "intensity": 50}})).unwrap();
+        assert!(!e.snow().unwrap().stopping());
+        e.tick(now);
+        assert_eq!(e.snow().unwrap().flakes().len(), 100);
     }
 
     #[test]
