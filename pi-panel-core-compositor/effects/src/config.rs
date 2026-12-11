@@ -81,6 +81,8 @@ pub struct Bank {
     pub enabled: bool,
     /// The deepest the bank grows, in percent of the output height.
     pub max_height: u32,
+    /// A snow plough clears it when full, and when it is switched off.
+    pub plough: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -110,7 +112,7 @@ impl Default for Config {
                 speed: Speed::Normal,
                 brightness: 100,
             },
-            bank: Bank { enabled: false, max_height: 6 },
+            bank: Bank { enabled: false, max_height: 6, plough: false },
             max_fps: 0,
             max_flakes: 0,
         }
@@ -200,10 +202,17 @@ fn parse_lights(v: &Value) -> Option<Lights> {
 
 fn parse_bank(v: &Value) -> Option<Bank> {
     let o = object(v)?;
-    exact_keys(o, &["enabled", "max_height"]).then_some(())?;
+    // plough came later: callers that leave it out get none.
+    let plough = match o.get("plough") {
+        None | Some(Value::Null) => false,
+        Some(_) => get_bool(o, "plough")?,
+    };
+    let keys = if o.contains_key("plough") { &["enabled", "max_height", "plough"][..] } else { &["enabled", "max_height"][..] };
+    exact_keys(o, keys).then_some(())?;
     Some(Bank {
         enabled: get_bool(o, "enabled")?,
         max_height: get_int(o, "max_height", BANK_HEIGHT_MIN, BANK_HEIGHT_MAX)?,
+        plough,
     })
 }
 
@@ -254,7 +263,11 @@ impl Config {
                 "speed": l.speed.name(),
                 "brightness": l.brightness,
             },
-            "bank": { "enabled": self.bank.enabled, "max_height": self.bank.max_height },
+            "bank": {
+                "enabled": self.bank.enabled,
+                "max_height": self.bank.max_height,
+                "plough": self.bank.plough,
+            },
             "max_fps": self.max_fps,
             "max_flakes": self.max_flakes,
         })
@@ -329,6 +342,17 @@ mod tests {
         for bad in [json!(49), json!(301), json!(150.5), json!("big")] {
             assert_eq!(snow(json!({"enabled": true, "intensity": 50, "size": bad})).unwrap_err(), "snow");
         }
+    }
+
+    #[test]
+    fn plough_is_optional() {
+        let c = Config::default();
+        let bank = |v: Value| c.merged(&json!({ "bank": v }));
+        assert!(!bank(json!({"enabled": true, "max_height": 8})).unwrap().bank.plough);
+        let n = bank(json!({"enabled": true, "max_height": 8, "plough": true})).unwrap();
+        assert!(n.bank.plough);
+        assert_eq!(n.merged(&n.to_json()).unwrap(), n);
+        assert_eq!(bank(json!({"enabled": true, "max_height": 8, "plough": "yes"})).unwrap_err(), "bank");
     }
 
     #[test]

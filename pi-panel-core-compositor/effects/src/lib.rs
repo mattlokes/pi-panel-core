@@ -20,6 +20,7 @@ pub mod config;
 pub mod frost;
 pub mod image;
 pub mod lights;
+pub mod plough;
 pub mod rng;
 pub mod snow;
 pub mod worker;
@@ -113,9 +114,12 @@ impl Engine {
     }
 
     /// Is anything on, or still on its way out (frost melting, snow
-    /// settling)?
+    /// settling, the bank being ploughed away)?
     pub fn any_enabled(&self) -> bool {
-        self.config.any_enabled() || self.frost.is_some() || self.snow.is_some()
+        self.config.any_enabled()
+            || self.frost.is_some()
+            || self.snow.is_some()
+            || self.bank.is_some()
     }
 
     fn max_flakes(&self) -> usize {
@@ -203,9 +207,24 @@ impl Engine {
 
         let bank_cfg = self.config.bank.clone();
         match (bank_cfg.enabled, self.bank.as_mut()) {
-            (true, Some(b)) => b.set_max_height(bank_cfg.max_height),
-            (true, None) => self.bank = Some(Bank::new(self.width, self.height, bank_cfg.max_height)),
-            (false, _) => self.bank = None,
+            (true, Some(b)) => {
+                b.unretire();
+                b.set_max_height(bank_cfg.max_height);
+                b.set_plough(bank_cfg.plough);
+            }
+            (true, None) => {
+                let seed = self.next_seed();
+                let mut b = Bank::new(self.width, self.height, bank_cfg.max_height, seed);
+                b.set_plough(bank_cfg.plough);
+                self.bank = Some(b);
+            }
+            // With the plough on, it comes to clear the bank away first.
+            (false, Some(b)) => {
+                if !b.retire() {
+                    self.bank = None;
+                }
+            }
+            (false, None) => {}
         }
         Ok(())
     }
@@ -235,11 +254,20 @@ impl Engine {
         if self.snow.as_ref().is_some_and(Snow::finished) {
             self.snow = None;
         }
+        // Switched off and ploughed away: done.
+        if self.bank.as_ref().is_some_and(Bank::finished) {
+            self.bank = None;
+        }
         // The bank keeps catching flakes while they settle; it melts after.
         let snowing = self.snow.is_some();
         if let Some(s) = self.snow.as_mut() {
-            // Flakes settle on the bank, if there is one.
-            let ground = self.bank.as_mut().map(|b| b as &mut dyn Ground);
+            // Flakes settle on the bank, if there is one (and it isn't being
+            // ploughed away).
+            let ground = self
+                .bank
+                .as_mut()
+                .filter(|b| !b.retiring())
+                .map(|b| b as &mut dyn Ground);
             s.step(time, ground);
             want(FRAME_ASAP);
         }
@@ -290,7 +318,9 @@ impl Engine {
 
     /// Does anything draw on the canvas?
     pub fn canvas_enabled(&self) -> bool {
-        self.snow.is_some() || self.lights.is_some()
+        self.snow.is_some()
+            || self.lights.is_some()
+            || self.bank.as_ref().is_some_and(Bank::plough_active)
     }
 
     pub fn canvas_size(&self) -> (u32, u32) {
@@ -321,10 +351,21 @@ impl Engine {
                 self.touched.push(r);
             }
         }
+        // The plough is painted last, over the snow: erased first, so the
+        // snow's own erasing can't leave holes in it.
+        let mut plough = self.bank.as_mut().and_then(Bank::plough_mut);
+        if let Some(p) = plough.as_deref_mut() {
+            p.erase(&mut canvas, fresh, &mut self.touched);
+        }
         if let Some(s) = self.snow.as_mut() {
             // Flakes on a restored part were wiped with it: all are drawn
             // again anyway.
             s.draw(&mut canvas, fresh, &mut self.touched);
+        }
+        if let Some(p) = plough {
+            if !p.gone() {
+                p.paint(&mut canvas, &mut self.touched);
+            }
         }
         canvas::coalesce(&self.touched, self.width, self.height, self.merge, &mut self.damage);
         &self.damage
@@ -716,6 +757,71 @@ mod tests {
         let img = e.image(n.image as usize).unwrap();
         assert_eq!(n.y as u32 + img.height, 800);
         assert!(img.height > 5, "{} px after two minutes", img.height);
+    }
+
+    #[test]
+    fn switching_the_bank_off_sends_the_plough() {
+        let (w, h) = (1280u32, 720u32);
+        let mut e = Engine::new(w, h, 60_000, false, 4);
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        e.configure(&json!({
+            "snow": {"enabled": true, "intensity": 100},
+            "bank": {"enabled": true, "max_height": 2, "plough": true},
+        }))
+        .unwrap();
+        let mut now = 1_000_000_000u64;
+        let mut fresh = true;
+        // A minute of heavy snow: some bank (maybe a plough already).
+        for _ in 0..(60 * 60) {
+            now = e.tick(now).unwrap();
+            e.draw_canvas(&mut px, w as usize * 4, fresh);
+            fresh = false;
+        }
+        e.configure(&json!({
+            "snow": {"enabled": false, "intensity": 100},
+            "bank": {"enabled": false, "max_height": 2, "plough": true},
+        }))
+        .unwrap();
+        assert!(e.any_enabled());
+        let mut ploughed = false;
+        let mut ticks = 0;
+        while let Some(next) = e.tick(now) {
+            ploughed |= e.bank.as_ref().is_some_and(Bank::plough_active);
+            if e.canvas_enabled() {
+                e.draw_canvas(&mut px, w as usize * 4, false);
+            }
+            now = next;
+            ticks += 1;
+            assert!(ticks < 120 * 60, "never done");
+        }
+        assert!(ploughed, "no plough came");
+        assert!(e.bank.is_none());
+        assert!(!e.canvas_enabled() && !e.any_enabled());
+        assert!(e.nodes().is_empty());
+        assert!(px.chunks_exact(4).all(|p| p[3] == 0), "left on the canvas");
+    }
+
+    #[test]
+    fn a_full_bank_is_ploughed_while_it_snows() {
+        let (w, h) = (1280u32, 720u32);
+        let mut e = Engine::new(w, h, 60_000, false, 5);
+        e.configure(&json!({
+            "snow": {"enabled": true, "intensity": 100},
+            "bank": {"enabled": true, "max_height": 1, "plough": true},
+        }))
+        .unwrap();
+        let mut now = 1_000_000_000u64;
+        let mut ploughed = false;
+        // Up to ten minutes of heavy snow (no drawing: the bank needn't).
+        for _ in 0..(10 * 60 * 60) {
+            now = e.tick(now).unwrap();
+            if e.bank.as_ref().unwrap().plough_active() {
+                ploughed = true;
+                break;
+            }
+        }
+        assert!(ploughed, "the bank never filled, or no plough came");
+        assert!(e.canvas_enabled());
     }
 
     #[test]

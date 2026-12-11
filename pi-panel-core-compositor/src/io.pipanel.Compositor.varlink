@@ -78,7 +78,11 @@ type Lights (
 type Bank (
   enabled: bool,
   # how deep it gets, in percent of the output height: 1-25
-  max_height: int
+  max_height: int,
+  # a snow plough drives across and clears it when it is full, and clears it
+  # away when it is switched off (rather than it vanishing); leaving it out
+  # of SetEffects means no plough. Always reported.
+  plough: ?bool
 )
 
 # The overlay effects, drawn above every app and the fade, below the clock.

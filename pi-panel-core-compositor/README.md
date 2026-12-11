@@ -26,7 +26,7 @@ pi-panel-ctl ──Varlink──▶ compositor  ◀──Wayland── pi-panel-
 - **Transitions**: fade to black and back (about 500 ms each way), or an instant cut.
 - **Display power**: turn the output off and on, e.g. for night time.
 - **Clock overlay**: the time in a corner (or centred), drawn above every app and through fades. Off until `SetClock` turns it on.
-- **Overlay effects**: falling snow (DeckScapes' flakes or plain dots, at any size from half to three times the original), frost on the screen's edges, Christmas lights along the top and a snow bank along the bottom, after [DeckScapes](https://github.com/mrkingjaydee/DeckScapes). They are drawn above every app and through fades, below the clock. All are off until `SetEffects` turns them on.
+- **Overlay effects**: falling snow (DeckScapes' flakes or plain dots, at any size from half to three times the original), frost on the screen's edges, Christmas lights along the top and a snow bank along the bottom (which a little snow plough can clear), after [DeckScapes](https://github.com/mrkingjaydee/DeckScapes). They are drawn above every app and through fades, below the clock. All are off until `SetEffects` turns them on.
 - **Varlink IPC**: introspectable, with a push-based `Subscribe` and no polling.
 - **Touchscreen forwarding** to the visible window. This has not been tested on hardware yet.
 
