@@ -50,7 +50,10 @@ type Snow (
   intensity: int,
   # DeckScapes' flakes, or plain round dots of different sizes; leaving it
   # out of SetEffects means flakes. Always reported.
-  shape: ?(flakes, dots)
+  shape: ?(flakes, dots),
+  # Every flake's size in percent, 50-300: they still vary as before. Leaving
+  # it out of SetEffects means 100. Always reported.
+  size: ?int
 )
 
 # Ice growing in from the edges of the screen. intensity 10-100.

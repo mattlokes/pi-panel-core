@@ -13,6 +13,10 @@
 //! a ladder of pixel sizes and, for the ones whose rotation shows, a set of
 //! angles; a frame then copies the nearest one per flake onto the canvas
 //! (canvas.rs), after erasing where the flakes were.
+//!
+//! `size` (snow.size) scales every flake as drawn, on top of the fit to the
+//! screen: the simulation doesn't change, except that the edges where flakes
+//! wrap round move out with it, so big flakes don't pop in and out.
 
 use std::f32::consts::PI;
 
@@ -90,6 +94,8 @@ pub struct Snow {
     max_flakes: usize,
     /// Output pixels per virtual pixel.
     scale: f32,
+    /// snow.size as a factor: 1.0 = the original's sizes.
+    size: f32,
     width: f32,
     height: f32,
     flakes: Vec<Flake>,
@@ -107,14 +113,24 @@ pub struct Snow {
 }
 
 impl Snow {
-    pub fn new(out_w: u32, out_h: u32, intensity: u32, shape: Shape, max_flakes: usize, seed: u64) -> Snow {
+    pub fn new(
+        out_w: u32,
+        out_h: u32,
+        intensity: u32,
+        shape: Shape,
+        size: u32,
+        max_flakes: usize,
+        seed: u64,
+    ) -> Snow {
         let scale = deck_scale(out_w, out_h);
         let intensity = intensity as f32;
+        let size = size_factor(size);
         Snow {
             rng: Rng::new(seed),
             intensity,
             max_flakes,
             scale,
+            size,
             width: out_w as f32 / scale,
             height: out_h as f32 / scale,
             flakes: Vec::new(),
@@ -126,7 +142,7 @@ impl Snow {
             next_gust: 0.0,
             gust_response: 1.5,
             shape,
-            sprites: Sprites::new(scale, shape),
+            sprites: Sprites::new(scale * size, shape),
             drawn: Vec::new(),
         }
     }
@@ -139,7 +155,16 @@ impl Snow {
     pub fn set_shape(&mut self, shape: Shape) {
         if shape != self.shape {
             self.shape = shape;
-            self.sprites = Sprites::new(self.scale, shape);
+            self.sprites = Sprites::new(self.scale * self.size, shape);
+        }
+    }
+
+    /// Flake size in percent.  The flakes keep falling where they are.
+    pub fn set_size(&mut self, percent: u32) {
+        let size = size_factor(percent);
+        if size != self.size {
+            self.size = size;
+            self.sprites = Sprites::new(self.scale * size, self.shape);
         }
     }
 
@@ -260,6 +285,10 @@ impl Snow {
         let turbulence_time_x = t * 0.0031;
         let turbulence_time_y = t * 0.0023;
         let (width, height) = (self.width, self.height);
+        // How far past the edges flakes go before they wrap round: the
+        // original's 10px (15 at the top), further out for bigger flakes.
+        let m = self.size.max(1.0);
+        let (edge, top) = (10.0 * m, 15.0 * m);
 
         for i in 0..self.flakes.len() {
             let f = &mut self.flakes[i];
@@ -286,8 +315,8 @@ impl Snow {
                 * dt;
             f.rotation += (f.spin + storm_spin) * dt;
 
-            if f.y < -15.0 {
-                f.y = height + 10.0;
+            if f.y < -top {
+                f.y = height + edge;
             }
 
             // The original lets flakes fall 10px past the bottom; with a bank
@@ -299,21 +328,21 @@ impl Snow {
                 }
                 _ => false,
             };
-            if landed || f.y > height + 10.0 {
+            if landed || f.y > height + edge {
                 let x = self.rng.f() * width;
                 let sprite = self.random_sprite();
                 let f = &mut self.flakes[i];
-                f.y = -10.0;
+                f.y = -edge;
                 f.x = x;
                 f.sprite = sprite;
                 continue;
             }
 
-            if f.x < -10.0 {
-                f.x = width + 10.0;
+            if f.x < -edge {
+                f.x = width + edge;
             }
-            if f.x > width + 10.0 {
-                f.x = -10.0;
+            if f.x > width + edge {
+                f.x = -edge;
             }
         }
     }
@@ -339,7 +368,7 @@ impl Snow {
                 6 | 7 => (4.2, f.opacity * 0.9),
                 _ => (3.2, f.opacity),
             };
-            let px = f.radius * mult * self.scale;
+            let px = f.radius * mult * self.scale * self.size;
             let (image, size) = self.sprites.pick(f.sprite, f.rotation, px);
             let half = size as f32 / 2.0;
             let x = (f.x * self.scale - half).round() as i32;
@@ -353,6 +382,12 @@ impl Snow {
     }
 }
 
+fn size_factor(percent: u32) -> f32 {
+    percent.clamp(SIZE_MIN, SIZE_MAX) as f32 / 100.0
+}
+const SIZE_MIN: u32 = crate::config::SNOW_SIZE_MIN as u32;
+const SIZE_MAX: u32 = crate::config::SNOW_SIZE_MAX as u32;
+
 /// Every sprite kind, at each size on the ladder and each rotation frame.
 /// Image index = kind_base[kind] + frame * sizes.len() + size_index.  For
 /// dots, one image per size: a disc looks the same at any angle.
@@ -364,6 +399,7 @@ struct Sprites {
 }
 
 impl Sprites {
+    /// `scale`: output pixels per virtual pixel, times the flake size.
     fn new(scale: f32, shape: Shape) -> Sprites {
         // Integer pixel sizes about 20% apart, from 2px to the largest flake.
         let largest = (MAX_FLAKE_SIZE * scale).ceil().max(2.0) as u32 + 1;
@@ -543,7 +579,7 @@ mod tests {
 
     #[test]
     fn flakes_follow_intensity_and_cap() {
-        let mut s = Snow::new(1920, 1080, 50, Shape::Flakes, 1000, 1);
+        let mut s = Snow::new(1920, 1080, 50, Shape::Flakes, 100, 1000, 1);
         let mut t = 0.0;
         for _ in 0..60 {
             t += 16.7;
@@ -557,7 +593,7 @@ mod tests {
 
     #[test]
     fn flakes_stay_near_the_screen() {
-        let mut s = Snow::new(1280, 800, 100, Shape::Flakes, 1000, 2);
+        let mut s = Snow::new(1280, 800, 100, Shape::Flakes, 100, 1000, 2);
         let mut t = 0.0;
         for _ in 0..2000 {
             t += 16.7;
@@ -572,7 +608,7 @@ mod tests {
 
     #[test]
     fn dots_are_one_image_per_size() {
-        let mut s = Snow::new(1920, 1080, 50, Shape::Dots, 1000, 3);
+        let mut s = Snow::new(1920, 1080, 50, Shape::Dots, 100, 1000, 3);
         assert_eq!(s.sprites().len(), s.sprites.sizes.len());
         assert!(s.sprites().iter().all(|i| !i.is_clear()));
         // Sizes still vary with each flake's radius.
@@ -591,7 +627,7 @@ mod tests {
 
     #[test]
     fn sprites_cover_every_flake_size() {
-        let s = Snow::new(1920, 1080, 50, Shape::Flakes, 1000, 3);
+        let s = Snow::new(1920, 1080, 50, Shape::Flakes, 100, 1000, 3);
         let largest = MAX_FLAKE_SIZE * s.scale();
         assert!(*s.sprites.sizes.last().unwrap() as f32 >= largest);
         let per_frame = s.sprites.sizes.len();
@@ -605,10 +641,54 @@ mod tests {
 mod draw_tests {
     use super::*;
 
+    /// The widest rectangle drawn on a fresh canvas.
+    fn widest(s: &mut Snow, w: u32, h: u32) -> i32 {
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        let mut damage = Vec::new();
+        let mut c = Canvas { pixels: &mut px, width: w, height: h, stride: w as usize * 4, background: None };
+        s.draw(&mut c, true, &mut damage);
+        damage.iter().map(|r| r.width).max().unwrap()
+    }
+
+    #[test]
+    fn size_scales_the_flakes() {
+        let (w, h) = (1920u32, 1080u32);
+        let mut s = Snow::new(w, h, 50, Shape::Flakes, 100, 1000, 4);
+        s.step(16.0, None);
+        let normal = widest(&mut s, w, h);
+        s.set_size(200);
+        // The same flakes, twice the size; the sprites still cover them all.
+        assert!(*s.sprites.sizes.last().unwrap() as f32 >= MAX_FLAKE_SIZE * s.scale() * 2.0);
+        let big = widest(&mut s, w, h);
+        assert!((big as f32 / normal as f32 - 2.0).abs() < 0.25, "{normal} -> {big}");
+        // Out of range is clamped, not trusted.
+        s.set_size(1000);
+        assert_eq!(s.size, 3.0);
+    }
+
+    #[test]
+    fn big_flakes_wrap_further_out() {
+        let mut s = Snow::new(1280, 800, 100, Shape::Flakes, 300, 1000, 5);
+        let mut t = 0.0;
+        let mut beyond = false;
+        for _ in 0..2000 {
+            t += 16.7;
+            s.step(t, None);
+            let (w, _) = s.virtual_size();
+            beyond |= s.flakes().iter().any(|f| f.x < -11.0 || f.x > w + 11.0);
+        }
+        let (w, h) = s.virtual_size();
+        for f in s.flakes() {
+            assert!(f.x >= -31.0 && f.x <= w + 31.0, "x {}", f.x);
+            assert!(f.y >= -46.0 && f.y <= h + 31.0, "y {}", f.y);
+        }
+        assert!(beyond);
+    }
+
     #[test]
     fn redraw_erases_and_reports_both() {
         let (w, h) = (640u32, 400u32);
-        let mut s = Snow::new(w, h, 30, Shape::Flakes, 1000, 9);
+        let mut s = Snow::new(w, h, 30, Shape::Flakes, 100, 1000, 9);
         let mut px = vec![0u8; (w * h * 4) as usize];
         s.step(16.0, None);
         let mut damage = Vec::new();

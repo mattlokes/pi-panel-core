@@ -153,6 +153,7 @@ impl Engine {
         } else if let Some(s) = self.snow.as_mut() {
             s.set_intensity(snow_cfg.intensity);
             s.set_shape(snow_cfg.shape);
+            s.set_size(snow_cfg.size);
             s.set_max_flakes(max_flakes);
         } else {
             let seed = self.next_seed();
@@ -161,6 +162,7 @@ impl Engine {
                 self.height,
                 snow_cfg.intensity,
                 snow_cfg.shape,
+                snow_cfg.size,
                 max_flakes,
                 seed,
             ));

@@ -16,6 +16,10 @@ pub const BANK_HEIGHT_MIN: i64 = 1;
 pub const BANK_HEIGHT_MAX: i64 = 25;
 pub const FPS_MAX: i64 = 240;
 pub const FLAKES_MAX: i64 = 1000;
+/// snow.size, in percent of the original's flake sizes.
+pub const SNOW_SIZE_MIN: i64 = 50;
+pub const SNOW_SIZE_MAX: i64 = 300;
+pub const SNOW_SIZE_DEFAULT: u32 = 100;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Snow {
@@ -24,6 +28,8 @@ pub struct Snow {
     pub intensity: u32,
     /// DeckScapes' flakes, or plain round dots.
     pub shape: Shape,
+    /// Every flake's size, in percent (50-300).  They still vary as before.
+    pub size: u32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -93,7 +99,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Config {
-            snow: Snow { enabled: false, intensity: 50, shape: Shape::Flakes },
+            snow: Snow { enabled: false, intensity: 50, shape: Shape::Flakes, size: SNOW_SIZE_DEFAULT },
             frost: Frost { enabled: false, intensity: 40 },
             lights: Lights {
                 enabled: false,
@@ -148,17 +154,23 @@ fn exact_keys(o: &Obj, keys: &[&str]) -> bool {
 
 fn parse_snow(v: &Value) -> Option<Snow> {
     let o = object(v)?;
-    // shape came later: callers that don't send it get flakes.
-    let shape = match o.get("shape") {
-        None | Some(Value::Null) => Shape::Flakes,
-        Some(_) => get_name(o, "shape", Shape::parse)?,
+    // shape and size came later: callers that leave them out get flakes at
+    // their original size.
+    let given = |key: &str| !matches!(o.get(key), None | Some(Value::Null));
+    let shape = if given("shape") { get_name(o, "shape", Shape::parse)? } else { Shape::Flakes };
+    let size = if given("size") {
+        get_int(o, "size", SNOW_SIZE_MIN, SNOW_SIZE_MAX)?
+    } else {
+        SNOW_SIZE_DEFAULT
     };
-    let keys = if o.contains_key("shape") { &["enabled", "intensity", "shape"][..] } else { &["enabled", "intensity"][..] };
-    exact_keys(o, keys).then_some(())?;
+    let mut keys = vec!["enabled", "intensity"];
+    keys.extend(["shape", "size"].into_iter().filter(|k| o.contains_key(*k)));
+    exact_keys(o, &keys).then_some(())?;
     Some(Snow {
         enabled: get_bool(o, "enabled")?,
         intensity: get_int(o, "intensity", INTENSITY_MIN, INTENSITY_MAX)?,
         shape,
+        size,
     })
 }
 
@@ -230,6 +242,7 @@ impl Config {
                 "enabled": self.snow.enabled,
                 "intensity": self.snow.intensity,
                 "shape": self.snow.shape.name(),
+                "size": self.snow.size,
             },
             "frost": { "enabled": self.frost.enabled, "intensity": self.frost.intensity },
             "lights": {
@@ -300,6 +313,22 @@ mod tests {
         assert_eq!(n.snow.shape, Shape::Flakes);
         let n = c.merged(&json!({"snow": {"enabled": true, "intensity": 50, "shape": "dots"}})).unwrap();
         assert_eq!(n.snow.shape, Shape::Dots);
+    }
+
+    #[test]
+    fn size_defaults_and_limits() {
+        let c = Config::default();
+        let snow = |v: Value| c.merged(&json!({ "snow": v }));
+        let n = snow(json!({"enabled": true, "intensity": 50})).unwrap();
+        assert_eq!(n.snow.size, 100);
+        let n = snow(json!({"enabled": true, "intensity": 50, "size": 150})).unwrap();
+        assert_eq!(n.snow.size, 150);
+        assert_eq!(n.merged(&n.to_json()).unwrap(), n);
+        let n = snow(json!({"enabled": true, "intensity": 50, "shape": "dots", "size": null})).unwrap();
+        assert_eq!((n.snow.shape, n.snow.size), (Shape::Dots, 100));
+        for bad in [json!(49), json!(301), json!(150.5), json!("big")] {
+            assert_eq!(snow(json!({"enabled": true, "intensity": 50, "size": bad})).unwrap_err(), "snow");
+        }
     }
 
     #[test]
