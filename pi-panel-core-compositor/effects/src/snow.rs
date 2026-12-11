@@ -18,6 +18,10 @@
 //! screen: the simulation doesn't change, except that the edges where flakes
 //! wrap round move out with it, so big flakes don't pop in and out.
 //!
+//! New flakes start above the screen, spread over a screen's height of sky,
+//! and fall in: switched on, the snow arrives from the top instead of
+//! filling the screen at once (the original scatters them over it).
+//!
 //! Switched off, the snow stops (`stop`): no new flakes come, and the ones
 //! falling carry on until they land or leave the screen.  It is `finished`
 //! once the last one is gone and erased.
@@ -77,6 +81,8 @@ pub struct Flake {
     wind_factor: f32,
     turbulence_factor: f32,
     fall_boost: f32,
+    /// Still above the screen, falling in: it doesn't wrap round the top.
+    entering: bool,
 }
 
 /// Output pixels per virtual (Steam Deck) pixel.
@@ -231,10 +237,12 @@ impl Snow {
         6 + self.rng.below(2) as usize
     }
 
+    /// A new flake, somewhere in a screen's height of sky above the top.
     fn create_flake(&mut self) -> Flake {
+        let edge = 10.0 * self.size.max(1.0);
         let r = &mut self.rng;
         let x = r.f() * self.width;
-        let y = r.f() * self.height;
+        let y = -edge - r.f() * self.height;
         let radius = 0.8 + r.f() * 2.4;
         let speed = 15.0 + r.f() * 40.0;
         let phase = r.f() * PI * 2.0;
@@ -255,7 +263,7 @@ impl Snow {
         };
         Flake {
             x, y, radius, speed, phase, opacity, drift, rotation, spin, sprite,
-            wind_factor, turbulence_factor, fall_boost,
+            wind_factor, turbulence_factor, fall_boost, entering: true,
         }
     }
 
@@ -346,12 +354,16 @@ impl Snow {
                 * dt;
             f.rotation += (f.spin + storm_spin) * dt;
 
-            // Stopping, a flake leaving the screen anywhere is gone.
+            if f.entering && f.y >= -edge {
+                f.entering = false;
+            }
+            // Stopping, a flake leaving the screen anywhere is gone (those
+            // still in the sky above it too).
             if stopping && (f.y < -top || f.x < -edge || f.x > width + edge) {
                 self.flakes.swap_remove(i);
                 continue;
             }
-            if f.y < -top {
+            if f.y < -top && !f.entering {
                 f.y = height + edge;
             }
 
@@ -607,9 +619,45 @@ pub fn draw_sprite(kind: usize, size: u32, angle: f32) -> Pixmap {
     pm
 }
 
+/// Step `s` for `secs` at 60 fps from t = 0, so the snow has fallen in.
+/// Returns the time reached (ms).
+#[cfg(test)]
+fn warm_up(s: &mut Snow, secs: f64) -> f64 {
+    let mut t = 0.0;
+    for _ in 0..(secs * 60.0) as usize {
+        t += 16.7;
+        s.step(t, None);
+    }
+    t
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snow_falls_in_from_the_top() {
+        let mut s = Snow::new(1280, 800, 50, Shape::Flakes, 100, 1000, 8);
+        s.step(16.7, None);
+        assert_eq!(s.flakes().len(), 100);
+        assert!(s.flakes().iter().all(|f| f.y < 0.0 && f.entering), "flakes on screen at once");
+        let (_, h) = s.virtual_size();
+        // Two seconds in: the first have come in at the top, none far down.
+        let mut t = 16.7;
+        for _ in 0..120 {
+            t += 16.7;
+            s.step(t, None);
+        }
+        let shown: Vec<f32> = s.flakes().iter().filter(|f| f.y >= 0.0).map(|f| f.y).collect();
+        assert!(!shown.is_empty());
+        assert!(shown.iter().all(|&y| y < h / 4.0), "{shown:?}");
+        // A minute in: down to the bottom.
+        for _ in 0..3600 {
+            t += 16.7;
+            s.step(t, None);
+        }
+        assert!(s.flakes().iter().any(|f| f.y > h * 0.75));
+    }
 
     #[test]
     fn count_curve_matches_original() {
@@ -644,7 +692,11 @@ mod tests {
         let (w, h) = s.virtual_size();
         for f in s.flakes() {
             assert!(f.x >= -11.0 && f.x <= w + 11.0, "x {}", f.x);
-            assert!(f.y >= -16.0 && f.y <= h + 11.0, "y {}", f.y);
+            if f.entering {
+                assert!(f.y < -10.0, "entering at {}", f.y);
+            } else {
+                assert!(f.y >= -16.0 && f.y <= h + 11.0, "y {}", f.y);
+            }
         }
     }
 
@@ -654,7 +706,7 @@ mod tests {
         assert_eq!(s.sprites().len(), s.sprites.sizes.len());
         assert!(s.sprites().iter().all(|i| !i.is_clear()));
         // Sizes still vary with each flake's radius.
-        s.step(16.0, None);
+        warm_up(&mut s, 20.0);
         let (w, h) = (1920u32, 1080u32);
         let mut px = vec![0u8; (w * h * 4) as usize];
         let mut damage = Vec::new();
@@ -683,26 +735,29 @@ mod tests {
 mod draw_tests {
     use super::*;
 
-    /// The widest rectangle drawn on a fresh canvas.
-    fn widest(s: &mut Snow, w: u32, h: u32) -> i32 {
+    /// The mean width of the flakes drawn on a fresh canvas, leaving out
+    /// those cut by its edges.
+    fn mean_width(s: &mut Snow, w: u32, h: u32) -> f32 {
         let mut px = vec![0u8; (w * h * 4) as usize];
         let mut damage = Vec::new();
         let mut c = Canvas { pixels: &mut px, width: w, height: h, stride: w as usize * 4, background: None };
         s.draw(&mut c, true, &mut damage);
-        damage.iter().map(|r| r.width).max().unwrap()
+        let whole: Vec<i32> = damage.iter().filter(|r| r.width == r.height).map(|r| r.width).collect();
+        assert!(whole.len() > 20, "{} flakes drawn", whole.len());
+        whole.iter().sum::<i32>() as f32 / whole.len() as f32
     }
 
     #[test]
     fn size_scales_the_flakes() {
         let (w, h) = (1920u32, 1080u32);
         let mut s = Snow::new(w, h, 50, Shape::Flakes, 100, 1000, 4);
-        s.step(16.0, None);
-        let normal = widest(&mut s, w, h);
+        warm_up(&mut s, 20.0);
+        let normal = mean_width(&mut s, w, h);
         s.set_size(200);
         // The same flakes, twice the size; the sprites still cover them all.
         assert!(*s.sprites.sizes.last().unwrap() as f32 >= MAX_FLAKE_SIZE * s.scale() * 2.0);
-        let big = widest(&mut s, w, h);
-        assert!((big as f32 / normal as f32 - 2.0).abs() < 0.25, "{normal} -> {big}");
+        let big = mean_width(&mut s, w, h);
+        assert!((big / normal - 2.0).abs() < 0.2, "{normal} -> {big}");
         // Out of range is clamped, not trusted.
         s.set_size(1000);
         assert_eq!(s.size, 3.0);
@@ -723,7 +778,7 @@ mod draw_tests {
             s.draw(&mut c, fresh, &mut damage);
             fresh = false;
         };
-        for _ in 0..300 {
+        for _ in 0..1800 {
             t += 16.7;
             frame(&mut s, t, &mut px);
         }
@@ -781,7 +836,7 @@ mod draw_tests {
             beyond |= s.flakes().iter().any(|f| f.x < -11.0 || f.x > w + 11.0);
         }
         let (w, h) = s.virtual_size();
-        for f in s.flakes() {
+        for f in s.flakes().iter().filter(|f| !f.entering) {
             assert!(f.x >= -31.0 && f.x <= w + 31.0, "x {}", f.x);
             assert!(f.y >= -46.0 && f.y <= h + 31.0, "y {}", f.y);
         }
@@ -793,7 +848,7 @@ mod draw_tests {
         let (w, h) = (640u32, 400u32);
         let mut s = Snow::new(w, h, 30, Shape::Flakes, 100, 1000, 9);
         let mut px = vec![0u8; (w * h * 4) as usize];
-        s.step(16.0, None);
+        let warm = warm_up(&mut s, 20.0);
         let mut damage = Vec::new();
         {
             let mut c = Canvas { pixels: &mut px, width: w, height: h, stride: w as usize * 4, background: None };
@@ -801,7 +856,7 @@ mod draw_tests {
         }
         let first = damage.clone();
         assert!(!first.is_empty());
-        let mut t = 16.0;
+        let mut t = warm;
         for _ in 0..30 {
             t += 33.0;
             s.step(t, None);

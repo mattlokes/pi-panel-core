@@ -8,8 +8,8 @@
 //! SETTINGS-JSON is what SetEffects takes, e.g.
 //!   '{"snow": {"enabled": true, "intensity": 80}}'
 //! Frames are written to DIR/frame-0000.png and on.  --warmup runs the
-//! simulation that long first (snow starts spread over the screen, but
-//! storms and the bank need time).
+//! simulation that long first (default 30 s: snow falls in from the top
+//! and takes about that long to fill the screen; the bank takes longer).
 
 use std::process::exit;
 
@@ -28,7 +28,7 @@ fn main() {
     let mut size = (1920u32, 1080u32);
     let mut frames = 1u32;
     let mut fps = 30.0f64;
-    let mut warmup = 2.0f64;
+    let mut warmup = 30.0f64;
     let mut software = false;
     let mut background: Option<String> = None;
     let mut out = String::from(".");

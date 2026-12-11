@@ -561,6 +561,11 @@ mod tests {
         let next = e.tick(now).unwrap();
         assert_eq!(next - now, (1e9 / 60.0) as u64);
         assert!(e.canvas_enabled());
+        // The snow falls in from the top: give it time to come in.
+        let mut t = next;
+        for _ in 0..(20 * 60) {
+            t = e.tick(t).unwrap();
+        }
         let mut px = vec![0u8; 1920 * 1080 * 4];
         let n = e.draw_canvas(&mut px, 1920 * 4, true).len();
         assert!(n > 0);
@@ -596,8 +601,12 @@ mod tests {
         let mut px = vec![0u8; 1280 * 800 * 4];
         e.configure(&json!({"snow": {"enabled": true, "intensity": 50}})).unwrap();
         let mut now = 1_000_000_000u64;
-        now = e.tick(now).unwrap();
-        e.draw_canvas(&mut px, 1280 * 4, true);
+        let mut fresh = true;
+        for _ in 0..(20 * 60) {
+            now = e.tick(now).unwrap();
+            e.draw_canvas(&mut px, 1280 * 4, fresh);
+            fresh = false;
+        }
         e.configure(&json!({"snow": {"enabled": false, "intensity": 50}})).unwrap();
         // Still falling.
         assert!(e.canvas_enabled());
@@ -621,7 +630,7 @@ mod tests {
         e.configure(&json!({ "lights": on })).unwrap();
         let mut now = 1_000_000_000u64;
         let mut fresh = true;
-        for _ in 0..120 {
+        for _ in 0..(20 * 60) {
             now = e.tick(now).unwrap();
             e.draw_canvas(&mut px, w as usize * 4, fresh);
             fresh = false;
@@ -649,7 +658,7 @@ mod tests {
         let mut e = Engine::new(1280, 800, 60_000, false, 3);
         e.configure(&json!({"snow": {"enabled": true, "intensity": 50}})).unwrap();
         let mut now = 1_000_000_000u64;
-        for _ in 0..60 {
+        for _ in 0..(20 * 60) {
             now = e.tick(now).unwrap();
         }
         e.configure(&json!({"snow": {"enabled": false, "intensity": 50}})).unwrap();
@@ -721,6 +730,11 @@ mod tests {
             assert!(ppfx_configure(fx, ok.as_ptr(), err.as_mut_ptr(), err.len()));
             assert!(ppfx_tick(fx, 10) > 10);
             assert!(ppfx_canvas_enabled(fx));
+            // Let the snow fall in from the top.
+            let mut t = 10;
+            for _ in 0..(20 * 60) {
+                t = ppfx_tick(fx, t);
+            }
             let mut px = vec![0u8; 800 * 480 * 4];
             let mut n = 0usize;
             let rects = ppfx_canvas_draw(fx, px.as_mut_ptr(), 800 * 4, true, &mut n);
