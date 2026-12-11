@@ -261,6 +261,11 @@ class Discovery:
                          command_topic=t.command("effects", "bank", "enabled"), state_topic=t.state,
                          value_template=f"{{{{ '{ON}' if value_json.effects.bank.enabled else '{OFF}' }}}}",
                          payload_on=ON, payload_off=OFF, icon="mdi:terrain"),
+            entity("switch", "effects_snow_plough", "Snow plough", entity_category="config",
+                         command_topic=t.command("effects", "bank", "plough"), state_topic=t.state,
+                         value_template=(f"{{{{ '{ON}' if value_json.effects.bank.plough | default(false)"
+                                         f" else '{OFF}' }}}}"),
+                         payload_on=ON, payload_off=OFF, icon="mdi:snowplow"),
         ]
 
     def removal(self, topic: str) -> DiscoveryMessage:

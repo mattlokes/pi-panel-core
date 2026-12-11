@@ -32,6 +32,9 @@ Hand edits take effect with `pi-panel-ctl reload` (or SIGHUP, or a restart).
     [effects.lights]
     enabled = true
     preset = "vintage"            # or set bulb, style, palette, sequence, ...
+    [effects.bank]
+    enabled = true
+    plough = true                 # a snow plough clears it when full, or switched off
 
     [[schedule]]
     name = "night"

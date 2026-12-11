@@ -36,7 +36,7 @@ DEFAULT_EFFECTS = {
     "frost": {"enabled": False, "intensity": 40},
     "lights": {"enabled": False, "bulb": "incandescent", "style": "scalloped",
                "palette": "multi", "sequence": "steady", "speed": "normal", "brightness": 100},
-    "bank": {"enabled": False, "max_height": 6},
+    "bank": {"enabled": False, "max_height": 6, "plough": False},
     "skip_slots": [],
     "max_fps": 0,
     "max_flakes": 0,

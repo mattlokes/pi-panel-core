@@ -180,6 +180,10 @@ size = 150
 enabled = true
 preset = "magic"
 brightness = 60
+
+[effects.bank]
+enabled = true
+plough = true
 """
 
 
@@ -192,6 +196,7 @@ def test_effects_table_with_preset(tmp_path):
     assert fx["lights"]["bulb"] == "fairy" and fx["lights"]["sequence"] == "twinkle"
     assert fx["lights"]["brightness"] == 60          # the table wins over the preset
     assert fx["frost"]["enabled"] is False           # parts left out keep the defaults
+    assert fx["bank"] == {"enabled": True, "max_height": 6, "plough": True}
     assert fx["skip_slots"] == ["cam"]
     assert cfg.effects.to_dict()["lights"]["preset"] == "magic"
 
@@ -214,6 +219,7 @@ def test_effects_merge_keeps_comments(tmp_path):
     ('[effects.frost]\nintensity = 0\n', "frost.intensity"),
     ('[effects.snow]\nshape = "stars"\n', "snow.shape"),
     ('[effects.snow]\nsize = 10\n', "snow.size"),
+    ('[effects.bank]\nplough = 1\n', "bank.plough"),
     ('[effects.lights]\npreset = "disco"\n', "lights preset"),
     ('effects = 3\n', "effects must be a table"),
 ])

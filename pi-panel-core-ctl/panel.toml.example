@@ -68,6 +68,7 @@ size = 150                     # text height in px; 0 = automatic
 # [effects.bank]                 # snow piling up along the bottom while it snows
 # enabled = false
 # max_height = 6                 # percent of the screen's height, 1-25
+# plough = false                 # a snow plough clears it when full, and when it's switched off
 
 # The MQTT / Home Assistant bridge. ctl runs pi-panel-mqtt.service while this
 # table exists with enabled = true, and restarts it when the table changes.

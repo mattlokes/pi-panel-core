@@ -597,7 +597,7 @@ async def test_effects_validation(workdir):
     async with Panel(workdir, APPS, enabled=["photos"]) as p:
         for bad in ({"snow": {"intensity": 5}}, {"snow": {"intensity": 101}},
                     {"frost": {"enabled": "yes"}}, {"lights": {"bulb": "neon"}},
-                    {"lights": {"preset": "disco"}}, {"bank": {"max_height": 30}},
+                    {"lights": {"preset": "disco"}}, {"bank": {"max_height": 30}}, {"bank": {"plough": "yes"}},
                     {"max_fps": 500}, {"max_flakes": -1}, {"skip_slots": [""]},
                     {"snow": {"shape": "stars"}}, {"snow": {"size": 400}}):
             with pytest.raises(VarlinkError) as exc:

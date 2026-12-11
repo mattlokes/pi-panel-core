@@ -49,7 +49,7 @@ def state(**kw: Any) -> dict[str, Any]:
                         "lights": {"enabled": False, "bulb": "c9", "style": "scalloped",
                                    "palette": "multi", "sequence": "fade", "speed": "normal",
                                    "brightness": 100, "preset": "vintage"},
-                        "bank": {"enabled": False, "max_height": 6}}} | kw
+                        "bank": {"enabled": False, "max_height": 6, "plough": False}}} | kw
 
 
 def app(name: str, kind: str = "app", **kw: Any) -> dict[str, Any]:
@@ -278,6 +278,7 @@ async def test_ctl_going_away_marks_it_offline(rig):
     ("effects/snow/shape", "dots", ("SetEffects", {"snow": {"shape": "dots"}})),
     ("effects/snow/size", "150.0", ("SetEffects", {"snow": {"size": 150}})),
     ("effects/bank/enabled", "OFF", ("SetEffects", {"bank": {"enabled": False}})),
+    ("effects/bank/plough", "ON", ("SetEffects", {"bank": {"plough": True}})),
     ("effects/frost/enabled", "ON", ("SetEffects", {"frost": {"enabled": True}})),
     ("effects/frost/intensity", "55.0", ("SetEffects", {"frost": {"intensity": 55}})),
     ("effects/lights/enabled", "ON", ("SetEffects", {"lights": {"enabled": True}})),
@@ -483,6 +484,10 @@ async def test_snow_entities(rig):
     intensity = discovery_config(client, "/effects_snow_intensity/config")
     assert (intensity["min"], intensity["max"], intensity["mode"]) == (10, 100, "slider")
     assert discovery_config(client, "/effects_snow_shape/config")["options"] == ["flakes", "dots"]
+    plough = discovery_config(client, "/effects_snow_plough/config")
+    assert plough["command_topic"].endswith("/effects/bank/plough")
+    assert plough["entity_category"] == "config"
+    assert "bank.plough" in plough["value_template"]
     size = discovery_config(client, "/effects_snow_size/config")
     assert (size["min"], size["max"], size["step"], size["unit_of_measurement"]) == (50, 300, 5, "%")
     assert size["command_topic"].endswith("/effects/snow/size")

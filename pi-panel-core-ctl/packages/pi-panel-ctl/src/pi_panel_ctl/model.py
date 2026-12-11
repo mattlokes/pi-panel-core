@@ -271,7 +271,7 @@ _EFFECT_DEFAULTS: dict[str, Any] = {
     "lights": {"enabled": False, "bulb": "incandescent", "style": "scalloped",
                "palette": "multi", "sequence": "steady", "speed": "normal",
                "brightness": 100},
-    "bank": {"enabled": False, "max_height": 6},
+    "bank": {"enabled": False, "max_height": 6, "plough": False},
     "skip_slots": [],
     "max_fps": 0,
     "max_flakes": 0,
@@ -356,6 +356,8 @@ class EffectsSettings:
                 _int_in(new["size"], *SNOW_SIZE, "snow.size")
         elif part == "bank":
             _int_in(new["max_height"], *BANK_HEIGHT, "bank.max_height")
+            if not isinstance(new["plough"], bool):
+                raise ValidationError("bank.plough must be true or false")
         else:
             for key, choices in LIGHT_CHOICES.items():
                 if new[key] not in choices:

@@ -33,6 +33,7 @@ broker reconnect):
     command/effects/snow/shape      flakes, dots
     command/effects/snow/size       50-300 (% of the original flake sizes)
     command/effects/bank/enabled    ON / OFF (the snow bank)
+    command/effects/bank/plough     ON / OFF (a snow plough clears the bank)
     command/effects/frost/enabled   ON / OFF
     command/effects/frost/intensity 10-100
     command/effects/lights/enabled  ON / OFF
@@ -79,7 +80,7 @@ EFFECTS_KEYS = ("snow", "frost", "lights", "bank", "skip_slots", "max_fps", "max
 EFFECT_FIELDS = {
     ("snow", "enabled"): "on", ("snow", "intensity"): "int", ("snow", "shape"): "text",
     ("snow", "size"): "int",
-    ("bank", "enabled"): "on",
+    ("bank", "enabled"): "on", ("bank", "plough"): "on",
     ("frost", "enabled"): "on", ("frost", "intensity"): "int",
     ("lights", "enabled"): "on", ("lights", "preset"): "preset", ("lights", "brightness"): "int",
     **{("lights", key): "text" for key in ("bulb", "style", "palette", "sequence", "speed")},

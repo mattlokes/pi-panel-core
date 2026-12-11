@@ -102,7 +102,9 @@ type Lights (
 type Bank (
   enabled: bool,
   # how deep it gets, in percent of the screen's height: 1-25
-  max_height: int
+  max_height: int,
+  # a snow plough clears it when it is full, and when it is switched off
+  plough: bool
 )
 
 type Effects (
@@ -131,7 +133,7 @@ type LightsChange (
   speed: ?(normal, fast),
   brightness: ?int
 )
-type BankChange (enabled: ?bool, max_height: ?int)
+type BankChange (enabled: ?bool, max_height: ?int, plough: ?bool)
 
 type Hold (
   token: string,
